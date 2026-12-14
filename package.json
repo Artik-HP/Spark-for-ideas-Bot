@@ -16,6 +16,7 @@
     "test": "node scripts/run-tests.js",
     "lint": "eslint .",
     "check": "npm run lint && npm test",
+    "spark:bench": "node scripts/spark-bench.js",
     "db:migrate": "node scripts/database.js migrate",
     "db:check": "node scripts/database.js check"
   },
