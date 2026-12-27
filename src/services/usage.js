@@ -5,7 +5,8 @@ const { ApiError } = require("../utils/errors");
 // for the whole bot and for one person. Only numbers are kept, no texts. With the companion store on, today's numbers
 // survive a restart (persistTo), otherwise they start from zero. The limits are checked before a request, so requests
 // already on their way may go slightly over: a guard against a runaway loop or a flood, not an accounting system (the
-// provider's dashboard is). The day is a UTC day.
+// provider's dashboard is). While a limit is on, each request is written to disk at once, so that a bot crashing and
+// restarting in a loop still reaches it; without a limit the write is deferred. The day is a UTC day.
 
 const MAX_PEOPLE = 10000;
 
@@ -50,7 +51,7 @@ function readSaved(saved, day) {
 // `budget()` and `personBudget()` return the daily token limits (0 = no limit); functions, so the meter follows the
 // config it is given. `person()` is the id of the person the current request is made for, or null; `exempt(id)` is true
 // for those the personal limit does not apply to (the owner).
-function createUsageMeter({ budget = () => 0, personBudget = () => 0, person = () => null, exempt = () => false, now = Date.now } = {}) {
+function createUsageMeter({ budget = () => 0, personBudget = () => 0, person = () => null, exempt = () => false, now = Date.now, maxPeople = MAX_PEOPLE } = {}) {
   let current = emptyDay(dayOf(now()));
   const byModel = new Map();
   const people = new Map();
@@ -100,13 +101,17 @@ function createUsageMeter({ budget = () => 0, personBudget = () => 0, person = (
 
       const id = person();
 
-      if (id !== null && (people.has(String(id)) || people.size < MAX_PEOPLE)) {
+      if (id !== null && (people.has(String(id)) || people.size < maxPeople)) {
         const own = ownOf(id);
 
         people.set(String(id), { requests: own.requests + 1, tokens: own.tokens + total });
       }
 
       writer?.schedule("usage", save);
+
+      if (budget() > 0 || personBudget() > 0) {
+        writer?.flush();
+      }
     },
     // Continues today's count of the previous run and keeps it on disk from now on.
     persistTo({ store, writer: target }) {
@@ -136,6 +141,12 @@ function createUsageMeter({ budget = () => 0, personBudget = () => 0, person = (
 
       const id = person();
       const own = id === null ? 0 : limitOf(id);
+
+      // Nobody new fits into today's list, so this person's spending could not be counted: refused, not unlimited.
+      if (own > 0 && !people.has(String(id)) && people.size >= maxPeople) {
+        day.refused += 1;
+        throw new ApiError("Too many people today to count their tokens", { code: "AI_BUDGET_EXCEEDED" });
+      }
 
       if (own > 0 && ownOf(id).tokens >= own) {
         day.refused += 1;

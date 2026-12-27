@@ -95,6 +95,14 @@ test("рядом с показом есть другая функция — мо
     const [again] = await say(tg, 6003, "ещё");
 
     assert.equal(again.split("Будильник-вопрос").length, 2);
+
+    or.chat = (record) => (lastMessage(record).role === "tool"
+      ? reply("Вот идеи:\n\n1. **Обмен книгами во дворе** — полка у подъезда\n2. Будильник-вопрос\n\nВ банке у тебя 0 идей. Начни с «Будильник-вопрос»: он проще остальных.")
+      : toolCalls(["idea_stats", {}], ["ideas_present", { ideas: [BOOKS, CLOCK] }]));
+    const [mixed] = await say(tg, 6003, "и ещё");
+
+    assert.match(mixed, /В банке у тебя 0 идей\. Начни с «Будильник-вопрос»: он проще остальных\.$/, "остальной ответ не теряется");
+    assert.doesNotMatch(mixed, /Вот идеи:|полка у подъезда/);
   });
 });
 

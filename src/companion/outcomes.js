@@ -52,5 +52,6 @@ function fallbackReply(outcomes = []) {
 
 module.exports = {
   DONE,
-  fallbackReply
+  fallbackReply,
+  unresolvedFailures
 };

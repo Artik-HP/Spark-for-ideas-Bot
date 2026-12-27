@@ -205,7 +205,7 @@ function initCommands(telegramBot, { lab: labModule = null } = {}) {
     daily: exitLabBefore((query, entry) => ideaCommands.dailyButton(query, entry)),
     similar: exitLabBefore((query, entry) => ideaCommands.similarButton(query, entry)),
     word: exitLabBefore((query, entry) => ideaCommands.wordButton(query, entry)),
-    profile: (query, entry) => ideaCommands.profileButton(query, entry)
+    profile: exitLabBefore((query, entry) => ideaCommands.profileButton(query, entry))
   });
 
   onUserText(/^\/start(?:@\w+)?(?:\s|$)/, async (msg) => {

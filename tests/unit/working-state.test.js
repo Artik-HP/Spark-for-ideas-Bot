@@ -161,3 +161,38 @@ test("строки расхода: человек видит себя, влад�
   assert.deepEqual(hooks.exportData({ userId: "10" }), { day: "2026-12-04", requests: 1, tokens: 12345 });
   assert.equal(hooks.exportData({ userId: "2" }), undefined);
 });
+
+test("список людей за день заполнен: незаписанным отказ, а не безлимит; записанные, владелец и бот без лимита работают", () => {
+  let who = "10";
+  let limit = 100;
+  const meter = createUsageMeter({ personBudget: () => limit, person: () => who, exempt: (id) => id === "1", now: () => NOON, maxPeople: 2 });
+
+  for (const id of ["10", "20"]) {
+    who = id;
+    meter.record("m", { total_tokens: 5 });
+  }
+
+  assert.doesNotThrow(() => meter.assertBudget());
+  who = "30";
+  assert.throws(() => meter.assertBudget(), (error) => error.code === "AI_BUDGET_EXCEEDED");
+  who = "1";
+  assert.doesNotThrow(() => meter.assertBudget());
+  who = "30";
+  limit = 0;
+  assert.doesNotThrow(() => meter.assertBudget());
+});
+
+test("с включённым лимитом расход пишется на диск сразу: сбой после запроса лимит не обходит", (t) => {
+  for (const options of [{ personBudget: () => 100 }, { budget: () => 100 }]) {
+    const disk = createDisk(t);
+    const create = ({ now }) => createUsageMeter({ now, person: () => "10", ...options });
+
+    disk.run(create).made.record("m", { total_tokens: 100 });
+    assert.throws(() => disk.run(create).made.assertBudget(), /budget/, "без flush, как после сбоя");
+  }
+
+  const free = createDisk(t);
+
+  free.run(({ now }) => createUsageMeter({ now, person: () => "10" })).made.record("m", { total_tokens: 100 });
+  assert.deepEqual(free.read(), {}, "без лимита запись отложена");
+});

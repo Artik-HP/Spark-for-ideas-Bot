@@ -111,3 +111,19 @@ test("банк не читается — идеи всё равно показы
   assert.equal(call(ctx, "ideas_present", { ideas: [CLOCK] }).ok, true);
   assert.equal(ctx.presented.length, 1);
 });
+
+test("withoutRepeats убирает повтор идей и оставляет остальные слова модели", () => {
+  const { withoutRepeats } = require("../../src/ideas/present");
+  const blocks = [{ ideas: [
+    { title: "Обмен книгами", pitch: "Полка у подъезда, соседи берут книги", first_step: "Спросить соседей" },
+    { title: "3D-будильник", pitch: "Замолкает после ответа на вопрос", first_step: "Набросать три вопроса" }
+  ] }];
+  const rest = (text) => withoutRepeats(text, blocks);
+
+  assert.deepEqual(rest("В банке 5 идей."), { rest: "В банке 5 идей.", repeated: false });
+  assert.deepEqual(rest(""), { rest: "", repeated: false });
+  assert.deepEqual(rest("Вот: Обмен книгами и 3D-будильник"), { rest: "", repeated: true });
+  assert.deepEqual(rest("Вот идеи:\n\n1. **Обмен книгами**\nПолка у подъезда, соседи берут книги\nПервый шаг: поговорить\n\n2. 3D-будильник — звонит и спрашивает о разном\n\nВ банке 5 идей."), { rest: "В банке 5 идей.", repeated: true });
+  assert.deepEqual(rest("Из пяти сохранённых идей ближе всего к тебе Обмен книгами."), { rest: "Из пяти сохранённых идей ближе всего к тебе Обмен книгами.", repeated: false });
+  assert.deepEqual(rest("В банке:\n- в работе: 2\n- новых: 3\n\nОбмен книгами"), { rest: "В банке:\n- в работе: 2\n- новых: 3", repeated: true });
+});

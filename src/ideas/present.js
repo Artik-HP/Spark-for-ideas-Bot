@@ -141,6 +141,48 @@ function renderPresented(blocks) {
   ]).filter(Boolean).join("\n\n");
 }
 
+const LIST_MARK = /[\d#•*\-–—]/;
+const DETAIL_LINE = /^(?:чем цепляет|первый шаг)\s*:/;
+const bare = (line) => line.toLowerCase().replace(/^[^\p{L}]+/u, "");
+
+// What the model wrote besides the ideas it has already shown with ideas_present. A line is a repeat when it is a list
+// item with a title, carries the text of an idea, or says next to nothing except titles; "Вот идеи:" above a repeat
+// goes with it. A sentence that merely mentions an idea stays.
+function withoutRepeats(text, blocks) {
+  const ideas = blocks.flatMap((block) => block.ideas);
+  const titles = ideas.map(({ title }) => title.toLowerCase());
+  const bodies = ideas.flatMap(({ pitch, why, first_step: step }) => [pitch, why, step]).filter(Boolean).map((part) => part.toLowerCase());
+  const kept = [];
+  let repeated = false;
+
+  for (const line of text.split("\n")) {
+    const lower = line.toLowerCase();
+    const start = bare(line);
+    const mark = lower.slice(0, lower.length - start.length);
+    const named = titles.filter((title) => lower.includes(title));
+    const words = named.reduce((rest, title) => rest.replaceAll(title, " "), lower).match(/\p{L}{3,}/gu) || [];
+    const isRepeat = (named.length > 0 && words.length <= 3)
+      || (LIST_MARK.test(mark) && titles.some((title) => start.startsWith(bare(title))))
+      || bodies.some((body) => lower.includes(body))
+      || (repeated && DETAIL_LINE.test(start));
+
+    if (!isRepeat) {
+      kept.push(line);
+      continue;
+    }
+
+    repeated = true;
+
+    while (kept.length && (!kept.at(-1).trim() || kept.at(-1).trim().endsWith(":"))) {
+      kept.pop();
+    }
+
+    kept.push("");
+  }
+
+  return { repeated, rest: kept.join("\n").replace(/\n{3,}/g, "\n\n").trim() };
+}
+
 const cut = (text, max) => {
   const chars = Array.from(text || "");
 
@@ -167,5 +209,6 @@ module.exports = {
   ideasPresent,
   keycap,
   renderPresented,
-  toBankIdea
+  toBankIdea,
+  withoutRepeats
 };

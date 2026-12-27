@@ -17,10 +17,10 @@ const {
 const { resolvePersona, usesCompanionEngine } = require("./persona");
 const { getStore } = require("./store");
 const { withHint } = require("./hints");
-const { DONE, fallbackReply } = require("./outcomes");
+const { DONE, fallbackReply, unresolvedFailures } = require("./outcomes");
 const { toolsFor, createToolContext, executeTool, recentFacts } = require("./tools");
 const { digestFor } = require("../ideas/bank");
-const { renderPresented } = require("../ideas/present");
+const { renderPresented, withoutRepeats } = require("../ideas/present");
 
 // One reply of an engine character (ideas or companion): the model may call that character's functions (ideas:
 // spark, idea bank, memory, reminders; companion: dice, character, games, memory, reminders) a few times before it
@@ -141,11 +141,13 @@ async function runCompletion({ memory, history, currentTurn, turn, useTools, too
 }
 
 // The reply around presented ideas: the ideas as the code writes them, then what the model still had to say. A model
-// that lists the ideas once more in its text is not repeated, but an unresolved refusal is never lost.
+// that lists the ideas once more in its text is not repeated: only the rest of that text stays, and an unresolved
+// refusal is never lost with the repeat.
 function presentedReply({ presented, text }, outcomes) {
-  const note = text && !presented.some(({ ideas }) => ideas.some(({ title }) => text.includes(title))) ? text : fallbackReply(outcomes);
+  const { rest, repeated } = withoutRepeats(text, presented);
+  const outcome = !rest || (repeated && unresolvedFailures(outcomes).length) ? fallbackReply(outcomes) : "";
 
-  return [renderPresented(presented), note === DONE ? "" : note].filter(Boolean).join("\n\n");
+  return [renderPresented(presented), outcome === DONE ? "" : outcome, rest].filter(Boolean).join("\n\n");
 }
 
 async function askCompanion(chatId, text, from, chat = {}) {
