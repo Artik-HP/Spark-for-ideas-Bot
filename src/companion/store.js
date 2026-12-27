@@ -1,8 +1,7 @@
-const fs = require("fs");
-const path = require("path");
 const CONFIG = require("../config");
 const logger = require("../utils/logger");
-const { writeFileAtomic } = require("../utils/atomicFile");
+const files = require("../platform/files");
+const { byteLength } = require("../platform/bytes");
 
 // One JSON file for everything the companion personas keep: characters, game states, saved facts, ideas, reminders.
 // It is separate from memory.json on purpose: a chat reset must not erase progress, and a corrupt chat history
@@ -43,7 +42,7 @@ function quarantine(filename) {
   const target = `${filename}.corrupt-${Date.now()}`;
 
   try {
-    fs.renameSync(filename, target);
+    files.rename(filename, target);
     logger.error(`Companion store file is unreadable and was moved to ${target}`);
   } catch (error) {
     logger.error("Could not move the unreadable companion store aside:", error);
@@ -58,12 +57,12 @@ class CompanionStore {
   }
 
   tryRead(filename, label) {
-    if (!fs.existsSync(filename)) {
+    if (!files.exists(filename)) {
       return null;
     }
 
     try {
-      return validate(JSON.parse(fs.readFileSync(filename, "utf8")));
+      return validate(JSON.parse(files.readText(filename)));
     } catch (error) {
       logger.error(`Companion store load error from ${label}:`, error);
       quarantine(filename);
@@ -76,7 +75,7 @@ class CompanionStore {
       return;
     }
 
-    fs.mkdirSync(path.dirname(this.filename), { recursive: true });
+    files.makeParent(this.filename);
 
     const primary = this.tryRead(this.filename, "primary file");
 
@@ -122,14 +121,14 @@ class CompanionStore {
   publish(data) {
     const json = JSON.stringify(validate(data));
 
-    if (Buffer.byteLength(json) > this.maxBytes) {
+    if (byteLength(json) > this.maxBytes) {
       throw new Error("COMPANION_STORE_SIZE");
     }
 
-    writeFileAtomic(this.filename, json, {
+    files.writeFileAtomic(this.filename, json, {
       canBackup: (filename) => {
         try {
-          validate(JSON.parse(fs.readFileSync(filename, "utf8")));
+          validate(JSON.parse(files.readText(filename)));
           return true;
         } catch {
           return false;

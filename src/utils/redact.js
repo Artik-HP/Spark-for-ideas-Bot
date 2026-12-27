@@ -1,4 +1,6 @@
-const SECRET_ENV_NAMES = [
+const { environment } = require("../platform/environment");
+
+const SECRET_NAMES = [
   "BOT_TOKEN",
   "OPENROUTER_API_KEY",
   "TELEGRAM_API_HASH",
@@ -19,12 +21,23 @@ const SECRET_PATTERNS = [
   [/\b1[A-Za-z0-9+/=_-]{200,}/g, "***session***"]
 ];
 
+// Secrets that did not come from the environment (an application's settings, src/config.js configure). A replaced key
+// stays here: it may still turn up in a late error.
+const hidden = new Set();
+
+function hideSecrets(values) {
+  for (const value of values) {
+    if (typeof value === "string" && value.length >= MIN_SECRET_LENGTH) {
+      hidden.add(value);
+    }
+  }
+}
+
 function redact(text) {
+  const env = environment();
   let result = String(text);
 
-  for (const name of SECRET_ENV_NAMES) {
-    const value = process.env[name];
-
+  for (const value of [...hidden, ...SECRET_NAMES.map((name) => env[name])]) {
     if (value && value.length >= MIN_SECRET_LENGTH) {
       result = result.split(value).join("***");
     }
@@ -38,5 +51,7 @@ function redact(text) {
 }
 
 module.exports = {
+  SECRET_NAMES,
+  hideSecrets,
   redact
 };

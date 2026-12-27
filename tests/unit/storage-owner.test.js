@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { acquireStorageOwner } = require("../../src/utils/storageOwner");
+const { acquireStorageOwner } = require("../../src/platform/storageOwner");
 
 function tempFile() { return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "aibot-owner-unit-")), "state.json"); }
 

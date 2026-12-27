@@ -1,4 +1,5 @@
 const logger = require("../utils/logger");
+const { byteLength } = require("../platform/bytes");
 const { comparableText, sanitizeInline } = require("../utils/text");
 const { rankByQuery } = require("../utils/search");
 const { parseArgs } = require("./args");
@@ -330,7 +331,7 @@ function gameStateSave(args, ctx) {
       return fail("state_too_deep_or_has_forbidden_keys", { maxDepth: R.LIMITS.gameStateDepth });
     }
 
-    const bytes = Buffer.byteLength(JSON.stringify(state));
+    const bytes = byteLength(JSON.stringify(state));
 
     if (bytes > R.LIMITS.gameStateBytes) {
       return fail("state_too_large", { bytes, max: R.LIMITS.gameStateBytes });

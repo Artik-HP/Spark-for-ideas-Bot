@@ -1,5 +1,6 @@
-const path = require("path");
+const { environment, projectFile, resolvePath, sameFile } = require("./platform/environment");
 const logger = require("./utils/logger");
+const { SECRET_NAMES, hideSecrets } = require("./utils/redact");
 const { parseBoolean } = require("./utils/parse");
 const { isValidTimeZone } = require("./utils/time");
 
@@ -201,10 +202,10 @@ function readTimeZone(env, name, warn) {
   return "";
 }
 
-function buildConfig(env = process.env, warn = logger.warn) {
+function buildConfig(env = environment(), warn = logger.warn) {
   const memoryFile = clean(env, "MEMORY_FILE")
-    ? path.resolve(clean(env, "MEMORY_FILE"))
-    : path.join(__dirname, "..", "memory.json");
+    ? resolvePath(clean(env, "MEMORY_FILE"))
+    : projectFile("memory.json");
   const owner = {
     botToBot: readChatId(env, ["BOT_TO_BOT_OWNER_CHAT_ID"], warn),
     accountAssistant: readChatId(env, ["ACCOUNT_ASSISTANT_OWNER_CHAT_ID"], warn),
@@ -272,7 +273,7 @@ function buildConfig(env = process.env, warn = logger.warn) {
     MAX_REPLY_PARTS: readNumber(env, "MAX_REPLY_PARTS", 6, warn, { min: 1, integer: true }),
 
     AI_LAB_ENABLED: readBoolean(env, "AI_LAB_ENABLED", true, warn),
-    AI_LAB_FILE: path.resolve(clean(env, "AI_LAB_FILE") || `${env.MEMORY_FILE || path.join(__dirname, "..", "memory.json")}.lab.json`),
+    AI_LAB_FILE: resolvePath(clean(env, "AI_LAB_FILE") || `${env.MEMORY_FILE || projectFile("memory.json")}.lab.json`),
     AI_LAB_MODEL: readString(env, "AI_LAB_MODEL", "", warn),
     AI_LAB_MAX_TOKENS: readNumber(env, "AI_LAB_MAX_TOKENS", 4000, warn, { min: 64, max: 16000, integer: true }),
     AI_LAB_TIMEOUT_MS: readNumber(env, "AI_LAB_TIMEOUT_MS", 60000, warn, { min: 100, max: 120000, integer: true }),
@@ -283,7 +284,7 @@ function buildConfig(env = process.env, warn = logger.warn) {
     COMPANION_NAME: readString(env, "COMPANION_NAME", productName, warn),
     COMPANION_TOOLS_ENABLED: readBoolean(env, "COMPANION_TOOLS_ENABLED", true, warn),
     COMPANION_MAX_TOOL_ROUNDS: readNumber(env, "COMPANION_MAX_TOOL_ROUNDS", 4, warn, { min: 1, max: 8, integer: true }),
-    COMPANION_FILE: path.resolve(clean(env, "COMPANION_FILE") || `${memoryFile}.rpg.json`),
+    COMPANION_FILE: resolvePath(clean(env, "COMPANION_FILE") || `${memoryFile}.rpg.json`),
     COMPANION_MAX_BYTES: readBytes(env, "COMPANION_MAX_BYTES", 5 * 1024 * 1024, warn),
     COMPANION_REMINDER_TICK_MS: readNumber(env, "COMPANION_REMINDER_TICK_MS", 10000, warn, { min: 100, max: 60000, integer: true }),
 
@@ -309,7 +310,7 @@ function buildConfig(env = process.env, warn = logger.warn) {
     LOG_MESSAGES: readBoolean(env, "LOG_MESSAGES", false, warn),
 
     ACCOUNT_ASSISTANT_ENABLED: readBoolean(env, "ACCOUNT_ASSISTANT_ENABLED", false, warn),
-    ACCOUNT_ASSISTANT_STATE_FILE: path.resolve(clean(env, "ACCOUNT_ASSISTANT_STATE_FILE") || `${memoryFile}.account.json`),
+    ACCOUNT_ASSISTANT_STATE_FILE: resolvePath(clean(env, "ACCOUNT_ASSISTANT_STATE_FILE") || `${memoryFile}.account.json`),
     ACCOUNT_ASSISTANT_MODE: readEnum(env, "ACCOUNT_ASSISTANT_MODE", ACCOUNT_ASSISTANT_MODES, "approval", warn),
     ACCOUNT_ASSISTANT_AUTO_ALLOW_ANY: readBoolean(env, "ACCOUNT_ASSISTANT_AUTO_ALLOW_ANY", false, warn),
     ACCOUNT_ASSISTANT_OWNER_CHAT_ID: owner.accountAssistant || owner.generic || owner.legacy,
@@ -329,14 +330,41 @@ function buildConfig(env = process.env, warn = logger.warn) {
   };
 }
 
-const CONFIG = buildConfig();
-logger.configure(CONFIG);
+// One object for the whole process: every module reads its settings from here at the moment it needs them.
+const CONFIG = {};
+
+function apply(config) {
+  Object.assign(CONFIG, config);
+  logger.configure(CONFIG);
+  hideSecrets(SECRET_NAMES.map((name) => config[name]));
+}
+
+apply(buildConfig());
+
+// For an application that has no environment of its own (desktop/): the same names, the same checks, and it may be called
+// again to change settings on the go. File paths and history sizes are read once, when the stores are loaded, so
+// an application calls this before it requires src/core.js.
+function configure(values, warn = logger.warn) {
+  apply(buildConfig(values, warn));
+}
+
+// What is wrong with an OpenRouter key, or null. Never repeats the key itself: it may be a real one with a typo.
+function openRouterKeyProblem(key) {
+  if (!key) {
+    return "OPENROUTER_API_KEY не задан (ключ создаётся на openrouter.ai/keys)";
+  }
+
+  if (isPlaceholder(key)) {
+    return "OPENROUTER_API_KEY содержит заглушку, а не ключ";
+  }
+
+  return /\s/.test(key) ? "OPENROUTER_API_KEY содержит пробелы или переводы строк" : null;
+}
 
 function validateConfig(config = CONFIG) {
   const problems = [];
   if (config.ACCOUNT_ASSISTANT_STATE_FILE && config.MEMORY_FILE) {
-    const canonical = (file) => process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file);
-    if ([config.MEMORY_FILE, `${config.MEMORY_FILE}.bak`].some((file) => canonical(file) === canonical(config.ACCOUNT_ASSISTANT_STATE_FILE))) {
+    if ([config.MEMORY_FILE, `${config.MEMORY_FILE}.bak`].some((file) => sameFile(file, config.ACCOUNT_ASSISTANT_STATE_FILE))) {
       problems.push("ACCOUNT_ASSISTANT_STATE_FILE должен отличаться от MEMORY_FILE и его резервной копии");
     }
   }
@@ -349,12 +377,10 @@ function validateConfig(config = CONFIG) {
     problems.push("BOT_TOKEN имеет неверный формат (ожидается вид 123456789:AAH...)");
   }
 
-  if (!config.OPENROUTER_API_KEY) {
-    problems.push("OPENROUTER_API_KEY не задан (ключ создаётся на openrouter.ai/keys)");
-  } else if (isPlaceholder(config.OPENROUTER_API_KEY)) {
-    problems.push(`OPENROUTER_API_KEY содержит заглушку «${config.OPENROUTER_API_KEY}», а не ключ`);
-  } else if (/\s/.test(config.OPENROUTER_API_KEY)) {
-    problems.push("OPENROUTER_API_KEY содержит пробелы или переводы строк");
+  const keyProblem = openRouterKeyProblem(config.OPENROUTER_API_KEY);
+
+  if (keyProblem) {
+    problems.push(keyProblem);
   }
 
   if (problems.length) {
@@ -362,10 +388,11 @@ function validateConfig(config = CONFIG) {
   }
 }
 
-module.exports = {
-  ...CONFIG,
+module.exports = Object.assign(CONFIG, {
+  configure,
   validateConfig,
   buildConfig,
+  openRouterKeyProblem,
   isPlaceholder,
   parseBoolean
-};
+});

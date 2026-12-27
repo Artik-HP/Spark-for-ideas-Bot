@@ -1,6 +1,5 @@
-const fs = require("fs");
-const path = require("path");
 const CONFIG = require("../config");
+const { promptText } = require("../platform/texts");
 const { sanitizeInline } = require("../utils/text");
 const { localParts } = require("../utils/time");
 
@@ -24,10 +23,6 @@ const PERSONA_ALIASES = {
   классика: "classic",
   старый: "classic"
 };
-const PROMPT_FILES = {
-  ideas: path.join(__dirname, "..", "ideas", "prompt.md"),
-  companion: path.join(__dirname, "prompt.md")
-};
 const WEEKDAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
 const NAME_PLACEHOLDER = "{{BOT_NAME}}";
 
@@ -36,14 +31,16 @@ const promptTexts = new Map();
 // The prompt file is the author's text, kept verbatim; only the bot name is filled in. split/join instead of replace,
 // so that a name containing "$&" is not read as a replacement pattern.
 function loadPrompt(persona = "companion") {
-  if (!Object.hasOwn(PROMPT_FILES, persona)) {
+  const text = promptTexts.has(persona) ? "" : promptText(persona);
+
+  if (text === null) {
     throw new Error(`No prompt file for the character "${persona}"`);
   }
 
   if (!promptTexts.has(persona)) {
     const name = sanitizeInline(CONFIG.COMPANION_NAME, 40) || "AI-собеседник";
 
-    promptTexts.set(persona, fs.readFileSync(PROMPT_FILES[persona], "utf8")
+    promptTexts.set(persona, text
       .replace(/\r\n/g, "\n")
       .trim()
       .split(NAME_PLACEHOLDER)

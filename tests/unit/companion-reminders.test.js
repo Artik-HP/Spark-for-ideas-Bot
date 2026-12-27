@@ -3,7 +3,8 @@ process.env.LOG_LEVEL = "silent";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { CompanionStore } = require("../../src/companion/store");
-const { cancelReminders, createAccessCheck, createReminderScheduler, formatReminder, listReminders, setDaily, cancelDaily, dailyOf } = require("../../src/companion/reminders");
+const { cancelReminders, createReminderScheduler, formatReminder, listReminders, setDaily, cancelDaily, dailyOf } = require("../../src/companion/reminders");
+const { createAccessCheck } = require("../../src/services/reminderAccess");
 const { executeTool } = require("../../src/companion/tools");
 const { START, createWorld } = require("../helpers/companionFixtures");
 

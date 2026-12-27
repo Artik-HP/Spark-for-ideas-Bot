@@ -205,7 +205,11 @@ function start() {
   registerLifecycle({ commands, lab });
   const workingState = CONFIG.COMPANION_TOOLS_ENABLED ? keepWorkingState() : null;
   const reminders = CONFIG.COMPANION_TOOLS_ENABLED
-    ? require("./companion/reminders").startReminderScheduler(bot, { deliverDaily: (entry) => commands.deliverDaily(entry) })
+    ? require("./companion/reminders").startReminderScheduler({
+      send: (chatId, text) => bot.sendMessage(chatId, text),
+      isAllowed: require("./services/reminderAccess").createAccessCheck(),
+      deliverDaily: (entry) => commands.deliverDaily(entry)
+    })
     : null;
   require("./services/auth").registerAuth(bot, (msg, payload) => commands.afterLogin(msg, payload));
   registerVoiceHandler(bot);

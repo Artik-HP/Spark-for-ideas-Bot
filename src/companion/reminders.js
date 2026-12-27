@@ -1,8 +1,7 @@
-const crypto = require("crypto");
+const { randomHex } = require("../platform/crypto");
 const CONFIG = require("../config");
 const logger = require("../utils/logger");
 const { formatTime, nextDailyMoment } = require("../utils/time");
-const { isUserAllowed } = require("../services/access");
 const { getStore } = require("./store");
 const { LIMITS } = require("./rules");
 
@@ -68,7 +67,7 @@ function scheduleReminder(data, ctx, { text, in_minutes: inMinutes, at, ideaId =
   }
 
   const reminder = {
-    id: crypto.randomBytes(4).toString("hex"),
+    id: randomHex(4),
     chatId: ctx.chatId,
     userId: ctx.userId,
     name: ctx.name,
@@ -130,36 +129,10 @@ function cancelReminders(store, chatId, userId, id = null) {
   return result.removed;
 }
 
-// Whether a reminder may go out to this person now: the allow-list first, then the account database when there is one.
-// Answers true, false, or null when it cannot be told (the database is down): blocking is an explicit record, so a
-// person without a row is allowed.
-function createAccessCheck({ allowed = isUserAllowed, database = () => require("../database").getDatabase(), now = Date.now } = {}) {
-  return async (userId) => {
-    if (!allowed(userId)) {
-      return false;
-    }
-
-    try {
-      const db = database();
-
-      if (!db) {
-        return true;
-      }
-
-      const { accountState } = require("../database");
-      const state = accountState(await db.account(userId), now());
-
-      return state === null || state === "active";
-    } catch {
-      return null;
-    }
-  };
-}
-
 // The daily spark (/daily): one entry per person in data.daily — { chatId, userId, time "HH:MM", timeZone, nextAt,
 // tries } — in the same file as reminders, so it survives restarts. Only a private chat has one.
 function setDaily(store, { chatId, userId, time, timeZone }, now) {
-  const entry = { id: crypto.randomBytes(8).toString("hex"), chatId: String(chatId), userId: String(userId), time, timeZone: timeZone || "", nextAt: nextDailyMoment(time, timeZone, now), tries: 0, createdAt: now };
+  const entry = { id: randomHex(8), chatId: String(chatId), userId: String(userId), time, timeZone: timeZone || "", nextAt: nextDailyMoment(time, timeZone, now), tries: 0, createdAt: now };
 
   store.change((data) => {
     data.daily[entry.userId] = entry;
@@ -389,12 +362,17 @@ const lifecycleHooks = {
   exportData: ({ userId }) => remindersOf(getStore(), userId)
 };
 
-function startReminderScheduler(bot, { store = getStore(), tickMs = CONFIG.COMPANION_REMINDER_TICK_MS, deliverDaily = null } = {}) {
+// `isAllowed` has no default here on purpose: whoever starts the scheduler says who may still get reminders.
+function startReminderScheduler({ send, isAllowed, store = getStore(), tickMs = CONFIG.COMPANION_REMINDER_TICK_MS, deliverDaily = null }) {
+  if (typeof send !== "function" || typeof isAllowed !== "function") {
+    throw new Error("REMINDER_SCHEDULER_OPTIONS");
+  }
+
   const scheduler = createReminderScheduler({
     store,
-    send: (chatId, text) => bot.sendMessage(chatId, text),
+    send,
     deliverDaily,
-    isAllowed: createAccessCheck()
+    isAllowed
   });
   const run = () => scheduler.tick().catch((error) => logger.error("Reminder scheduler error:", error));
   const timer = setInterval(run, tickMs);
@@ -423,7 +401,6 @@ module.exports = {
   cancelDaily,
   dailyOf,
   dailyHooks,
-  createAccessCheck,
   createReminderScheduler,
   lifecycleHooks,
   reminderStatusLine,

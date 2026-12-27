@@ -2,7 +2,7 @@ const CONFIG = require("../config");
 const logger = require("../utils/logger");
 const { ApiError } = require("../utils/errors");
 const { sanitizeInline } = require("../utils/text");
-const { checkContext } = require("../services/auth");
+const { checkContext } = require("../session");
 const { askAI, requestToolCompletion } = require("../services/openrouter");
 const {
   MAX_HISTORY_MESSAGES,

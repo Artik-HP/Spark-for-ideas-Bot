@@ -1,6 +1,6 @@
 const fs = require("fs");
 const path = require("path");
-const { acquireStorageOwner } = require("../utils/storageOwner");
+const { acquireStorageOwner } = require("../platform/storageOwner");
 const PEER_FIELDS = {
   InputPeerUser: ["userId", "accessHash"], InputPeerChat: ["chatId"],
   InputPeerChannel: ["channelId", "accessHash"], InputPeerSelf: [],

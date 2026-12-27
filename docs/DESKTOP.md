@@ -41,6 +41,8 @@
 | `Buffer` | `store`, `tools`, `openrouter`, `lab/store` | Общие `byteLength` и `toBase64` в `utils/text.js` |
 | `process.env` в `redact` | `logger`, `redact` | Секреты для маскировки передаёт `config`, как уже передаёт уровень лога |
 
+**Как получилось.** Вместо одного `platform.js` — папка `src/platform/`: `files`, `storageOwner`, `pidLock`, `crypto`, `bytes`, `texts`, `environment`. Сборка для другой платформы подменяет эту папку целиком, поэтому отдельного переключателя реализаций в коде нет. Проверка доступа для напоминаний переехала в `src/services/reminderAccess.js`.
+
 Защита: `tests/unit/core-boundary.test.js` обходит `require` от `src/core.js` и падает на модуле Node, `process`, `Buffer`, `__dirname` или Telegram. Это строже проверки одной папки: лишняя зависимость найдётся и через третий файл.
 
 **Тексты и запросы.** В `src/handlers/ideas.js` (1233 строки) вместе с Telegram живут чистые функции: карточка искры, запросы для `/evolve`, `/combine` и `/project`, набросок, выгрузка в Markdown. Они уходят в `src/ideas/cards.js` и `src/ideas/requests.js`, и бот с приложением пользуются одними и теми же. У лаборатории `lab/service.js` уже не знает о Telegram. Экраны из `lab/telegram.js` в приложении свои.

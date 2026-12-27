@@ -1,9 +1,9 @@
-const crypto = require("crypto");
 const axios = require("axios");
 const CONFIG = require("../config");
 const { createUsageMeter, usageHooks } = require("./usage");
-const { checkContext, contextUserId } = require("./auth");
-const { isOwner } = require("./access");
+const { checkContext, contextUserId, isOwner } = require("../session");
+const { byteLength, toBase64 } = require("../platform/bytes");
+const { randomInt } = require("../platform/crypto");
 const logger = require("../utils/logger");
 const { ApiError, describeError, isTransientError, toSafeError } = require("../utils/errors");
 const { cutSafely, sanitizeInline, trimLineEnds } = require("../utils/text");
@@ -53,7 +53,7 @@ function delay(ms) {
 
 // Retry-After from the provider wins (capped); otherwise exponential backoff (800 ms, 1.6 s, 3.2 s … up to 8 s) with
 // a little random jitter, so that many chats hit by one outage do not retry in the same millisecond.
-function getRetryDelayMs(error, attempt = 0, jitter = () => crypto.randomInt(0, BACKOFF_JITTER_MS + 1)) {
+function getRetryDelayMs(error, attempt = 0, jitter = () => randomInt(0, BACKOFF_JITTER_MS)) {
   const retryAfterSeconds = Number(error?.response?.headers?.["retry-after"]);
 
   if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
@@ -185,7 +185,7 @@ async function requestLabCompletion(messages, options = {}) {
   }
   const choice = data?.choices?.[0];
   const text = extractMessageText(choice?.message?.content);
-  if (!text || Buffer.byteLength(text) > 128 * 1024) throw new ApiError("Invalid lab reply", { code: "INVALID_REPLY" });
+  if (!text || byteLength(text) > 128 * 1024) throw new ApiError("Invalid lab reply", { code: "INVALID_REPLY" });
   const usage = {};
   for (const key of ["prompt_tokens", "completion_tokens", "total_tokens", "cost"]) {
     if (Number.isFinite(data.usage?.[key]) && data.usage[key] >= 0) usage[key] = data.usage[key];
@@ -376,7 +376,7 @@ async function transcribeWithSttEndpoint(audioBuffer, format, model, timeout) {
   const data = await postJson("/audio/transcriptions", {
     model,
     input_audio: {
-      data: audioBuffer.toString("base64"),
+      data: toBase64(audioBuffer),
       format
     },
     ...(CONFIG.STT_LANGUAGE ? { language: CONFIG.STT_LANGUAGE } : {}),
@@ -406,7 +406,7 @@ async function transcribeWithAudioChat(audioBuffer, format, timeout) {
           {
             type: "input_audio",
             input_audio: {
-              data: audioBuffer.toString("base64"),
+              data: toBase64(audioBuffer),
               format
             }
           }

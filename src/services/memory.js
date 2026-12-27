@@ -1,10 +1,9 @@
-const fs = require("fs");
-const path = require("path");
 const CONFIG = require("../config");
 const logger = require("../utils/logger");
 const { sanitizeInline, trimLineEnds } = require("../utils/text");
 const { PERSONAS, resolvePersona, usesCompanionEngine, buildPersonaPrompt } = require("../companion/persona");
-const { acquireStorageOwner } = require("../utils/storageOwner");
+const files = require("../platform/files");
+const { acquireStorageOwner } = require("../platform/storageOwner");
 
 const {
   MAX_HISTORY_MESSAGES,
@@ -24,7 +23,6 @@ const normalizedMemories = new WeakSet();
 let saveTimer = null;
 let writeInFlight = null;
 let saveGeneration = 0;
-let tempSequence = 0;
 let lastBackupAt = 0;
 let lastSaveFailed = false;
 let dirty = false;
@@ -34,14 +32,14 @@ let users;
 try { users = loadMemory(); }
 catch (error) { owner.release(); throw error; }
 
-process.once("beforeExit", flushMemory);
+const cancelExitFlush = files.beforeExit(flushMemory);
 
 function ensureMemoryDirectory() {
-  fs.mkdirSync(path.dirname(CONFIG.MEMORY_FILE), { recursive: true });
+  files.makeParent(CONFIG.MEMORY_FILE);
 }
 
 function readMemoryFile(filePath) {
-  const raw = fs.readFileSync(filePath, "utf8");
+  const raw = files.readText(filePath);
 
   let parsed;
   try { parsed = JSON.parse(raw); }
@@ -58,7 +56,7 @@ function quarantineCorruptFile(filePath) {
   const target = `${filePath}.corrupt-${Date.now()}`;
 
   try {
-    fs.renameSync(filePath, target);
+    files.rename(filePath, target);
     logger.error(`Memory file is unreadable and was moved to ${target}`);
   } catch (error) {
     logger.error("Could not move the unreadable memory file aside:", error);
@@ -67,7 +65,7 @@ function quarantineCorruptFile(filePath) {
 }
 
 function tryLoadMemoryFile(filePath, label) {
-  if (!fs.existsSync(filePath)) {
+  if (!files.exists(filePath)) {
     return null;
   }
 
@@ -102,15 +100,11 @@ function isBackupDue(now) {
   return !MEMORY_BACKUP_INTERVAL_MS || now - lastBackupAt >= MEMORY_BACKUP_INTERVAL_MS;
 }
 
-function createTempFilePath() {
-  return `${CONFIG.MEMORY_FILE}.${process.pid}.${Date.now()}.${++tempSequence}.tmp`;
-}
-
 // Synchronous, used for shutdown and tests. Bumping the generation makes an in-flight async write
 // discard itself instead of overwriting this newer snapshot.
 function saveMemory() {
   owner.assertOwned();
-  const tempFile = createTempFilePath();
+  const tempFile = files.tempName(CONFIG.MEMORY_FILE);
 
   clearTimeout(saveTimer);
   saveTimer = null;
@@ -119,11 +113,11 @@ function saveMemory() {
 
   try {
     ensureMemoryDirectory();
-    fs.writeFileSync(tempFile, JSON.stringify(users), "utf8");
-    fs.renameSync(tempFile, CONFIG.MEMORY_FILE);
+    files.writeText(tempFile, JSON.stringify(users));
+    files.rename(tempFile, CONFIG.MEMORY_FILE);
 
     if (isBackupDue(Date.now())) {
-      fs.copyFileSync(CONFIG.MEMORY_FILE, MEMORY_BACKUP_FILE);
+      files.copy(CONFIG.MEMORY_FILE, MEMORY_BACKUP_FILE);
       lastBackupAt = Date.now();
     }
 
@@ -135,7 +129,7 @@ function saveMemory() {
     logger.error("Memory save error:", error);
 
     try {
-      fs.rmSync(tempFile, { force: true });
+      files.remove(tempFile);
     } catch (cleanupError) {
       logger.error("Memory temp cleanup error:", cleanupError);
     }
@@ -144,38 +138,38 @@ function saveMemory() {
 }
 
 async function writeMemoryFileAsync(json, generation) {
-  const tempFile = createTempFilePath();
+  const tempFile = files.tempName(CONFIG.MEMORY_FILE);
 
-  await fs.promises.mkdir(path.dirname(CONFIG.MEMORY_FILE), { recursive: true });
+  await files.later.makeParent(CONFIG.MEMORY_FILE);
 
   try {
-    await fs.promises.writeFile(tempFile, json, "utf8");
+    await files.later.writeText(tempFile, json);
 
     if (generation !== saveGeneration) {
-      await fs.promises.rm(tempFile, { force: true });
+      await files.later.remove(tempFile);
       return;
     }
 
     // No await between the generation check and commit: a synchronous shutdown
     // flush must not be overwritten by an older rename already waiting in libuv.
     owner.assertOwned();
-    fs.renameSync(tempFile, CONFIG.MEMORY_FILE);
+    files.rename(tempFile, CONFIG.MEMORY_FILE);
 
     if (isBackupDue(Date.now())) {
       const backupTemp = `${tempFile}.backup`;
       try {
-        await fs.promises.copyFile(CONFIG.MEMORY_FILE, backupTemp);
+        await files.later.copy(CONFIG.MEMORY_FILE, backupTemp);
         if (generation === saveGeneration && !closed) {
           owner.assertOwned();
-          fs.renameSync(backupTemp, MEMORY_BACKUP_FILE);
+          files.rename(backupTemp, MEMORY_BACKUP_FILE);
           lastBackupAt = Date.now();
         }
       } finally {
-        await fs.promises.rm(backupTemp, { force: true }).catch(() => {});
+        await files.later.remove(backupTemp).catch(() => {});
       }
     }
   } catch (error) {
-    await fs.promises.rm(tempFile, { force: true }).catch(() => {});
+    await files.later.remove(tempFile).catch(() => {});
     throw error;
   }
 }
@@ -236,7 +230,7 @@ function closeMemory() {
   closed = true;
   clearTimeout(saveTimer);
   saveTimer = null;
-  process.removeListener("beforeExit", flushMemory);
+  cancelExitFlush();
   owner.release();
 }
 
