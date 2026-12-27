@@ -1,6 +1,6 @@
 ## AGENTS.md — инструкции для AI-агентов
 
-Проект: Telegram-бот на Node.js (CommonJS, Node 20+). Подробности — в `README.md` и `ARCHITECTURE.md`.
+Проект: Telegram-бот на Node.js (CommonJS, Node 20.19+). Подробности — в `README.md` и `ARCHITECTURE.md`.
 
 ### Команды
 
