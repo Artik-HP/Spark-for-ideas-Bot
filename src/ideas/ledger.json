@@ -570,7 +570,15 @@
     "extreme_limits",
     "extreme_users",
     "mashup",
-    "five_whys"
+    "five_whys",
+    "subtraction",
+    "day_in_life",
+    "pre_mortem",
+    "time_machine",
+    "borrowed_role",
+    "split_parts",
+    "how_might_we",
+    "first_minute"
   ],
   "snapshots": {
     "v2": {
