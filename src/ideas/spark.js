@@ -1,4 +1,5 @@
 const { SPARK_POOLS, SPARK_LABELS, DOMAIN_CATEGORIES, CONFLICTS, TECHNIQUES } = require("./catalog");
+const { DEFAULT_CANDIDATES, scoreSpark } = require("./score");
 
 // A spark is a handful of random ingredients (area, problem, constraint, twist, audience, ...) that an idea is built
 // around. Randomness always comes from the injected `rng` ({ int(min, max) }, inclusive on both ends): the real one is
@@ -245,6 +246,26 @@ function composeSpark(pools, rng, { shape, avoid = NOTHING_AVOIDED, weights, rec
   return spark;
 }
 
+// Spark Engine 3 (3.2.3): draws `candidates` sparks of ONE shape and keeps the best one by the local score (score.js),
+// the first of equals. The shape is drawn once, before the candidates, so the shape weights of modes and chaos stay
+// exactly as they are. The number of rng calls depends on `candidates` and the shape, never on the history.
+function bestSpark(pools, rng, { shape, weights, candidates = DEFAULT_CANDIDATES, lastTwist, ...options } = {}) {
+  const name = shape || pickShape(rng, shapeTable(weights)).name;
+  let best = composeSpark(pools, rng, { ...options, shape: name });
+  let bestScore = scoreSpark(best, { lastTwist });
+
+  for (let index = 1; index < candidates; index += 1) {
+    const spark = composeSpark(pools, rng, { ...options, shape: name });
+    const score = scoreSpark(spark, { lastTwist });
+
+    if (score > bestScore) {
+      [best, bestScore] = [spark, score];
+    }
+  }
+
+  return best;
+}
+
 // Redraws the named ingredients of a spark and keeps the others: "another twist, the rest is fine". A named
 // ingredient the spark did not have is added ("add an audience"). A redrawn ingredient never comes back with its
 // old value unless its pool has nothing else, and never contradicts the kept ones. One rng call per redrawn
@@ -278,7 +299,7 @@ function sparkKey(spark) {
 
 // `count` sparks that differ from one another. Sparks of one answer also avoid each other's values, so three sparks
 // do not share an area. The retries are bounded: a tiny pool or an unlucky rng must not loop forever.
-function rollSparks(count, rng, { pools = SPARK_POOLS, compose = composeSpark, shape, weights, avoid = NOTHING_AVOIDED, recentGroups = NO_GROUPS } = {}) {
+function rollSparks(count, rng, { pools = SPARK_POOLS, compose = bestSpark, shape, weights, candidates, lastTwist, avoid = NOTHING_AVOIDED, recentGroups = NO_GROUPS } = {}) {
   const sparks = [];
   const seen = new Set();
   const used = new Set(avoid);
@@ -286,7 +307,7 @@ function rollSparks(count, rng, { pools = SPARK_POOLS, compose = composeSpark, s
   const groups = [...recentGroups];
 
   for (let attempt = 0; sparks.length < count && attempt < count * MAX_ATTEMPTS_PER_SPARK; attempt += 1) {
-    const spark = compose(pools, rng, { shape, weights, avoid: used, recentGroups: groups });
+    const spark = compose(pools, rng, { shape, weights, candidates, lastTwist, avoid: used, recentGroups: groups });
     const key = sparkKey(spark);
 
     if (!seen.has(key)) {
@@ -317,13 +338,13 @@ function techniqueById(id) {
   return TECHNIQUES.find((technique) => technique.id === id) || null;
 }
 
-const NOTHING_RECENT = { values: NOTHING_AVOIDED, techniques: NOTHING_AVOIDED, groups: NO_GROUPS, last: null, lastTechnique: null };
+const NOTHING_RECENT = { values: NOTHING_AVOIDED, techniques: NOTHING_AVOIDED, groups: NO_GROUPS, lastTwist: undefined, last: null, lastTechnique: null };
 
 // Everything one answer needs: sparks and a technique, as { ok: true, sparks, technique } or { ok: false, error }.
 // `recent` is what this chat was shown lately (src/ideas/recent.js); without it the draw is stateless, as on the
 // website. A reroll keeps the technique of the spark it changes, unless another one is asked for. The rng is used for
 // the sparks first and for the technique last.
-function drawSparks(rng, { count = 1, shape, weights, technique, reroll, recent = NOTHING_RECENT, pools = SPARK_POOLS } = {}) {
+function drawSparks(rng, { count = 1, shape, weights, candidates, technique, reroll, recent = NOTHING_RECENT, pools = SPARK_POOLS } = {}) {
   let sparks;
 
   if (reroll?.length) {
@@ -333,7 +354,7 @@ function drawSparks(rng, { count = 1, shape, weights, technique, reroll, recent 
 
     sparks = [rerollSpark(recent.last, reroll, rng, { pools, avoid: recent.values })];
   } else {
-    sparks = rollSparks(count, rng, { pools, shape, weights, avoid: recent.values, recentGroups: recent.groups || NO_GROUPS });
+    sparks = rollSparks(count, rng, { pools, shape, weights, candidates, lastTwist: recent.lastTwist, avoid: recent.values, recentGroups: recent.groups || NO_GROUPS });
   }
 
   if (!sparks.length) {
@@ -381,6 +402,7 @@ module.exports = {
   shapeTable,
   isCoherent,
   composeSpark,
+  bestSpark,
   domainAvoid,
   rerollSpark,
   rollSparks,

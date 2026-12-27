@@ -297,7 +297,7 @@ function drawChallenge(now = Date.now()) {
   const seed = dailySeed(now, CONFIG.BOT_TIMEZONE || "UTC");
   const rng = createSeededRng(`challenge|${seed}`);
   const profile = profileFor(modeById("normal"), 2);
-  const drawn = drawSparks(rng, { pools: profile.pools, weights: profile.weights });
+  const drawn = drawSparks(rng, { pools: profile.pools, weights: profile.weights, candidates: profile.candidates });
   const task = CHALLENGE_TASKS[rng.int(0, CHALLENGE_TASKS.length - 1)];
 
   return { seed, spark: drawn.sparks[0], technique: drawn.technique, task };
@@ -473,7 +473,7 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
           history.record(chatId, [fixed.spark], fixed.technique);
           drawn = { ok: true, sparks: [fixed.spark], technique: fixed.technique };
         } else {
-          drawn = history.draw(chatId, rng, { ...options, pools: profile.pools, weights: profile.weights });
+          drawn = history.draw(chatId, rng, { ...options, pools: profile.pools, weights: profile.weights, candidates: profile.candidates });
         }
       } catch (error) {
         logger.error("Spark failed:", error);

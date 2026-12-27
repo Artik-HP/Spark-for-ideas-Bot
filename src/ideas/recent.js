@@ -6,8 +6,8 @@ const { DOMAIN_CATEGORIES } = require("./catalog");
 // just forgets which sparks it threw, which costs nothing, and nothing about people is written anywhere. Bounded both
 // in chats (the oldest is dropped) and in time (a chat silent for TTL_MS starts afresh).
 
-const RECENT_SPARKS = 4;
-const RECENT_TECHNIQUES = 3;
+const RECENT_SPARKS = 6;
+const RECENT_TECHNIQUES = 5;
 const MAX_CHATS = 5000;
 const TTL_MS = 12 * 60 * 60 * 1000;
 
@@ -34,6 +34,7 @@ function createSparkHistory({ maxChats = MAX_CHATS, ttlMs = TTL_MS, now = Date.n
       techniques: new Set(entry ? entry.techniques : []),
       // Area groups of the last sparks, oldest first; areas without a group (mode pools) are left out.
       groups: entry ? entry.sparks.map((spark) => DOMAIN_CATEGORIES[spark.domain]).filter(Boolean) : [],
+      lastTwist: entry?.sparks.at(-1)?.twist,
       last: entry?.last || null,
       lastTechnique: entry?.techniques.at(-1) || null
     };

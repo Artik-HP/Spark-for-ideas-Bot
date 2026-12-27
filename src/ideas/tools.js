@@ -183,7 +183,7 @@ function ideaSpark(args, ctx) {
 
   const mode = modeById(modeId);
   const profile = profileFor(mode, chaos);
-  const options = { count, shape, technique, reroll: reroll ? [...new Set(reroll)] : undefined, pools: profile.pools, weights: profile.weights };
+  const options = { count, shape, technique, reroll: reroll ? [...new Set(reroll)] : undefined, pools: profile.pools, weights: profile.weights, candidates: profile.candidates };
 
   try {
     const drawn = ctx.sparks ? ctx.sparks.draw(ctx.chatId, ctx.rng, options) : drawSparks(ctx.rng, options);

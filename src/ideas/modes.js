@@ -1,4 +1,5 @@
 const { SPARK_POOLS, MODE_POOLS } = require("./catalog");
+const { SCORING } = require("./score");
 
 // Generation modes of the Spark Engine. A mode is plain data: which pools and shape weights the composer uses, how much
 // chaos it starts with, whether the model is called at all, and what the model is asked to do with the spark. The
@@ -152,7 +153,7 @@ function profileFor(mode, chaos) {
 
   const weights = CHAOS_WEIGHTS[level] || mode.weights ? { ...(CHAOS_WEIGHTS[level] || {}), ...(mode.weights || {}) } : undefined;
 
-  return { chaos: level, pools, weights };
+  return { chaos: level, pools, weights, candidates: SCORING.candidates[level] };
 }
 
 function chaosLabel(level) {
