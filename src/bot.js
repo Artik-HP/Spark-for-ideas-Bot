@@ -136,6 +136,7 @@ function registerLifecycle({ commands, lab }) {
   if (CONFIG.COMPANION_TOOLS_ENABLED) {
     lifecycle.registerModule("facts", require("./companion/tools").lifecycleHooks);
     lifecycle.registerModule("ideaBank", require("./handlers/ideas").lifecycleHooks);
+    lifecycle.registerModule("sparkProfile", require("./ideas/profile").lifecycleHooks);
     lifecycle.registerModule("reminders", require("./companion/reminders").lifecycleHooks);
     lifecycle.registerModule("dailySpark", require("./companion/reminders").dailyHooks);
   }

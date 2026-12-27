@@ -6,6 +6,7 @@ const { TECHNIQUES } = require("./catalog");
 const { INGREDIENTS, SHAPE_NAMES, drawSparks, formatSpark, labelOf } = require("./spark");
 const { SPARK_MODES, MAX_CHAOS, modeById, profileFor } = require("./modes");
 const { encodeSpark } = require("./code");
+const { createProfiles, frameForModel } = require("./profile");
 
 // Modes the model may ask for: every mode that uses the model ("local" is the answer without one).
 const MODEL_MODES = SPARK_MODES.filter((mode) => mode.ai).map((mode) => mode.id);
@@ -182,8 +183,9 @@ function ideaSpark(args, ctx) {
   }
 
   const mode = modeById(modeId);
-  const profile = profileFor(mode, chaos);
-  const options = { count, shape, technique, reroll: reroll ? [...new Set(reroll)] : undefined, pools: profile.pools, weights: profile.weights, candidates: profile.candidates };
+  const tastes = createProfiles({ store: () => ctx.store });
+  const profile = tastes.tune(ctx.chatId, ctx.userId, profileFor(mode, chaos));
+  const options = { count, shape, technique, reroll: reroll ? [...new Set(reroll)] : undefined, pools: profile.pools, weights: profile.weights, candidates: profile.candidates, favor: profile.favor };
 
   try {
     const drawn = ctx.sparks ? ctx.sparks.draw(ctx.chatId, ctx.rng, options) : drawSparks(ctx.rng, options);
@@ -193,11 +195,13 @@ function ideaSpark(args, ctx) {
     }
 
     const { id, name, how } = drawn.technique;
+    const frame = frameForModel(tastes.get(ctx.chatId, ctx.userId).frame);
 
     return ok({
       sparks: drawn.sparks,
       technique: { id, name, how },
       cards: drawn.sparks.map(formatSpark),
+      ...(frame ? { frame } : {}),
       ...(options.reroll ? { rerolled: options.reroll } : {}),
       ...(modeId !== "normal" ? { mode: modeId, instruction: mode.instruction } : {}),
       ...(drawn.sparks.length === 1 ? { code: sparkCodeOf(drawn.sparks[0], drawn.technique) } : {})

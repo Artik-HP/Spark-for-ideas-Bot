@@ -16,6 +16,8 @@ const { sparkHistory } = require("../ideas/recent");
 const { INGREDIENTS, drawSparks, formatSpark, formatTechnique, labelOf, techniqueById } = require("../ideas/spark");
 const { decodeSpark, encodeSpark, looksLikeSparkCode } = require("../ideas/code");
 const { CHAOS_LEVELS, DEFAULT_MODE, IDEA_MODES, SPARK_MODES, chaosLabel, clampChaos, modeById, profileFor, resolveMode } = require("../ideas/modes");
+const { PRESETS, createProfiles, describeFrame, describeTaste, frameForModel, parseFrame } = require("../ideas/profile");
+const { looksCredential } = require("../companion/secrets");
 const { PROJECT_KINDS, formatLocalIdea, localIdea, localProject } = require("../ideas/local");
 const { createSeededRng, dailySeed } = require("../ideas/random");
 const { ASK_PLATFORM, PLATFORMS, askWord, cleanWord, parseWordArgument, wordRequest, wordWaits } = require("../ideas/word");
@@ -158,7 +160,7 @@ function sparkCodeOf(spark, technique) {
 // Buttons under the card: "🔁" redraws one ingredient (not the area: it is the anchor), "➕ Для кого" adds the audience,
 // "🌿 Проще" and "🎯 Конкретнее" draw a spark of two or four ingredients. The code redraws, not the model, so they work
 // with any character. Each button remembers the card's spark and topic.
-function sparkRows(spark, topic, { mode = DEFAULT_MODE.id, chaos } = {}) {
+function sparkRows(spark, topic, { mode = DEFAULT_MODE.id, chaos, profile = BANK_ENABLED } = {}) {
   const card = { spark, topic, ...(mode !== DEFAULT_MODE.id ? { mode } : {}), ...(chaos !== undefined ? { chaos } : {}) };
   const swaps = INGREDIENTS.filter((name) => name !== "domain" && Object.hasOwn(spark, name))
     .map((name) => ({ text: `🔁 ${labelOf(name)}`, data: { ...card, reroll: name } }));
@@ -176,6 +178,18 @@ function sparkRows(spark, topic, { mode = DEFAULT_MODE.id, chaos } = {}) {
   rows.push([{ text: "🌿 Проще", data: { ...card, shape: "minimal" } }, { text: "🎯 Конкретнее", data: { ...card, shape: "maximal" } }]);
   // The same spark again, in depth (one idea with logic, pros, limits), or as a sketch without the model.
   rows.push([{ text: "🧠 Глубже", data: { ...card, view: "deep" } }, { text: "📦 Без AI", data: { ...card, view: "local" } }]);
+
+  // One vote per card: both buttons share the mark.
+  if (profile) {
+    const vote = { done: false };
+
+    rows.push([
+      { text: "👍", data: { ...card, rate: "like", vote } },
+      { text: "👎", data: { ...card, rate: "dislike", vote } },
+      { text: "🧩 Рамки", data: { ...card, view: "frame" } }
+    ]);
+  }
+
   return rows;
 }
 
@@ -245,12 +259,13 @@ function renderDailyCard(spark, technique) {
 
 // The request the model receives after the card was shown: it must not retell the card. The mode says what kind of
 // answer is expected (src/ideas/modes.js); the usual mode keeps the original wording.
-function sparkRequest(topic, spark, technique, mode = DEFAULT_MODE) {
+function sparkRequest(topic, spark, technique, mode = DEFAULT_MODE, frame = null) {
   return [
     mode.id === DEFAULT_MODE.id ? "🎲 Искра для идеи." : `${mode.emoji} ${mode.label}.`,
     topic ? `Тема: ${topic}` : null,
     formatSpark(spark),
     formatTechnique(technique),
+    frame,
     `${mode.instruction || DEFAULT_MODE.instruction} Выпавшее уже показано человеку: не пересказывай его, сразу переходи к идеям.`
   ].filter(Boolean).join("\n");
 }
@@ -432,6 +447,39 @@ function renderIdeas(result, { query = "", status = null, page = 1, bankTotal = 
   ].filter((line) => line !== null).join("\n");
 }
 
+function renderFrame(frame) {
+  const parts = describeFrame(frame);
+
+  return [
+    parts.length ? "🧩 Твои рамки: под них подбираются искры и идеи." : "🧩 Рамок пока нет: искры берутся из всего каталога.",
+    ...parts.map((part) => `• ${part}`),
+    "",
+    "Выбери готовые или напиши свои, например: /frame вечер даром android навыки Python, рисую",
+    "Слова: вечер, выходные, неспешно · даром, деньги · windows, android · бизнес, контент, пет-проект, подарок, учёба.",
+    "На челлендж дня, искры по коду и сайт рамки не действуют."
+  ].join("\n");
+}
+
+function renderTaste(taste) {
+  const { more, less, signals } = describeTaste(taste);
+
+  if (!signals) {
+    return "👍 Я пока не знаю твой вкус. Жми 👍 и 👎 под искрами, и я буду чаще бросать похожее на то, что понравилось.";
+  }
+
+  return [
+    `👍 Твой вкус, учтено оценок: ${signals}`,
+    more.length ? `Чаще: ${more.join(", ")}` : null,
+    less.length ? `Реже: ${less.join(", ")}` : null,
+    more.length || less.length ? null : "Явных предпочтений пока не видно: нужно хотя бы две похожие оценки.",
+    "",
+    "Ничего не исчезает совсем, а каждая пятая искра идёт без учёта вкуса, чтобы оставались сюрпризы.",
+    "Забыть вкус: /taste сброс"
+  ].filter((line) => line !== null).join("\n");
+}
+
+const RESET_WORDS = ["сброс", "сбросить", "reset", "clear"];
+
 // `history` is shared with the model's idea_spark, so a spark shown on the card can later be changed in the talk.
 // The platform buttons of "🔤 Идея по слову": a word already typed after /word rides on them.
 function platformRows(word = "") {
@@ -439,6 +487,101 @@ function platformRows(word = "") {
 }
 
 function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, history = sparkHistory, waits = wordWaits }) {
+  const tastes = createProfiles({ store });
+
+  // The frame as a line for the model, or null. Without it the idea is still asked for.
+  function frameLine(msg) {
+    if (!BANK_ENABLED) return null;
+
+    try {
+      return frameForModel(tastes.get(msg.chat.id, msg.from?.id ?? msg.chat.id).frame);
+    } catch (error) {
+      logger.error("Spark profile failed:", error);
+      return null;
+    }
+  }
+
+  // A vote is a side effect of a press: when it cannot be written down, the press itself still works.
+  function learn(query, kind, spark, ingredient) {
+    if (!BANK_ENABLED || !spark) return false;
+
+    try {
+      return tastes.signal(query.message.chat.id, query.from.id, kind, spark, ingredient).ok;
+    } catch (error) {
+      logger.error("Spark profile failed:", error);
+      return false;
+    }
+  }
+
+  async function sendProfile(chatId, userId, text, rows) {
+    const buttons = actions.create({ chatId, userId, kind: "profile", rows });
+    const sent = await trySendMessage(bot, chatId, text, { reply_markup: buttons.markup });
+
+    if (sent) {
+      buttons.attach(sent.message_id);
+      clearKeyboard(bot, chatId, buttons.previousMessageId);
+    }
+  }
+
+  function showFrame(chatId, userId) {
+    const { frame } = tastes.get(chatId, userId);
+    const presets = Object.entries(PRESETS).map(([preset, { label }]) => ({ text: label, data: { preset } }));
+
+    return sendProfile(chatId, userId, renderFrame(frame), [
+      presets.slice(0, 2),
+      presets.slice(2),
+      ...(Object.keys(frame).length ? [[{ text: "Убрать рамки", data: { clear: "frame" } }]] : [])
+    ]);
+  }
+
+  function showTaste(chatId, userId) {
+    const { taste } = tastes.get(chatId, userId);
+
+    return taste.signals
+      ? sendProfile(chatId, userId, renderTaste(taste), [[{ text: "Забыть вкус", data: { clear: "taste" } }]])
+      : send(chatId, renderTaste(taste));
+  }
+
+  // /frame and /taste, and the buttons under them.
+  async function profileCommand(kind, msg, argument) {
+    const chatId = msg.chat.id;
+    const userId = msg.from?.id ?? chatId;
+    const reset = RESET_WORDS.includes(argument.trim().toLowerCase());
+
+    try {
+      if (kind === "taste") {
+        if (!reset) return await showTaste(chatId, userId);
+
+        tastes.resetTaste(chatId, userId);
+        return await send(chatId, "Вкус забыт: искры снова берутся поровну.");
+      }
+
+      if (reset) {
+        tastes.clearFrame(chatId, userId);
+        return await send(chatId, "Рамки убраны.");
+      }
+
+      if (!argument.trim()) return await showFrame(chatId, userId);
+
+      const { frame, unknown } = parseFrame(argument);
+
+      if (unknown.length || !Object.keys(frame).length) {
+        return await send(chatId, "Не понял рамки. Слова: вечер, выходные, неспешно · даром, деньги · windows, android · бизнес, контент, пет-проект, подарок, учёба. Навыки — в конце: /frame вечер навыки Python, рисую");
+      }
+
+      if (frame.skills && looksCredential(frame.skills)) {
+        return await send(chatId, "Похоже на пароль или ключ: такое я не сохраняю.");
+      }
+
+      const saved = tastes.setFrame(chatId, userId, frame);
+
+      return saved.ok ? await showFrame(chatId, userId) : await send(chatId, "Не получилось сохранить рамки: место закончилось.");
+    } catch (error) {
+      logger.error("Spark profile command error:", error);
+      return send(chatId, "Рамки и вкус сейчас недоступны. Попробуй позже.");
+    }
+  }
+
   // Long texts are cut into Telegram-sized messages; the keyboard rides on the last one.
   async function send(chatId, text) {
     const parts = splitMessage(text);
@@ -459,6 +602,7 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
     const chatId = msg.chat.id;
     const mode = modeById(modeId) || DEFAULT_MODE;
     const profile = profileFor(mode, chaos);
+    const userId = msg.from?.id ?? chatId;
     let request = null;
     let fallback = null;
 
@@ -473,7 +617,9 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
           history.record(chatId, [fixed.spark], fixed.technique);
           drawn = { ok: true, sparks: [fixed.spark], technique: fixed.technique };
         } else {
-          drawn = history.draw(chatId, rng, { ...options, pools: profile.pools, weights: profile.weights, candidates: profile.candidates });
+          const { pools, weights, candidates, favor } = BANK_ENABLED ? tastes.tune(chatId, userId, profile) : profile;
+
+          drawn = history.draw(chatId, rng, { ...options, pools, weights, candidates, favor });
         }
       } catch (error) {
         logger.error("Spark failed:", error);
@@ -486,7 +632,7 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
 
       const [first] = drawn.sparks;
       const rows = sparkRows(first, topic, { mode: mode.id, chaos: chaos === undefined ? undefined : profile.chaos });
-      const keyboard = actions.create({ chatId, userId: msg.from?.id ?? chatId, kind: "spark", rows });
+      const keyboard = actions.create({ chatId, userId, kind: "spark", rows });
       const card = renderSparkCard(first, drawn.technique, { rerollHint: ideaToolsReady(chatId), mode, chaos: profile.chaos, code: sparkCodeOf(first, drawn.technique) });
       const sent = await trySendMessage(bot, chatId, card, { reply_markup: keyboard.markup });
 
@@ -501,7 +647,7 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
         return;
       }
 
-      request = sparkRequest(topic, first, drawn.technique, mode);
+      request = sparkRequest(topic, first, drawn.technique, mode, frameLine(msg));
       fallback = () => sketchFallback(first, drawn.technique);
     }));
     const ideas = answerWithAi(bot, msg, () => request, { fallback: () => fallback?.() });
@@ -716,7 +862,7 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
       case "word":
         return word(msg, argument);
       case "idea":
-        return argument ? answerWithAi(bot, msg, `Придумай идеи по теме: ${argument}`) : spark(msg, "");
+        return argument ? answerWithAi(bot, msg, [`Придумай идеи по теме: ${argument}`, frameLine(msg)].filter(Boolean).join("\n")) : spark(msg, "");
       case "spark": {
         const { code, shape, mode, chaos, topic } = parseSparkArgument(argument);
 
@@ -736,7 +882,12 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
           if (messageAuthorized(msg)) return workOnIdeas(kind, msg, argument);
         }));
       case "brainstorm":
-        return argument ? answerWithAi(bot, msg, `Устрой мозговой штурм по теме: ${argument}`) : send(msg.chat.id, BRAINSTORM_HINT);
+        return argument ? answerWithAi(bot, msg, [`Устрой мозговой штурм по теме: ${argument}`, frameLine(msg)].filter(Boolean).join("\n")) : send(msg.chat.id, BRAINSTORM_HINT);
+      case "frame":
+      case "taste":
+        return enqueueChatTask(msg.chat.id, () => withMessageAuth(msg, () => {
+          if (messageAuthorized(msg)) return profileCommand(kind, msg, argument);
+        }));
       case "techniques":
         return send(msg.chat.id, renderTechniques());
       case "ideas":
@@ -801,7 +952,9 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
     // Called by the reminder scheduler at the time of /daily. Throws when the card could not be sent, so that the
     // scheduler tries again. The spark becomes the chat's last one, so "поменяй поворот" works on it too.
     async deliverDaily({ chatId, userId }) {
-      const drawn = history.draw(chatId, rng);
+      const drawing = profileFor(DEFAULT_MODE);
+      const { pools, weights, candidates, favor } = BANK_ENABLED ? tastes.tune(chatId, userId, drawing) : drawing;
+      const drawn = history.draw(chatId, rng, { pools, weights, candidates, favor });
 
       if (!drawn.ok) {
         throw new Error(drawn.error);
@@ -831,14 +984,55 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
       return { run: () => answerWithAi(bot, msg, () => {
         if (!messageAuthorized(msg)) return null;
         history.record(msg.chat.id, [pressed], technique);
-        return sparkRequest("", pressed, technique);
+        return sparkRequest("", pressed, technique, DEFAULT_MODE, frameLine(msg));
       }) };
+    },
+    // A press under a reply with ideas is the words a person would type. Saving or growing an idea also says that the
+    // spark behind it was a good one, when the chat still has one.
+    ideasButton(query, entry) {
+      const { text } = entry.data;
+      const kind = text.startsWith("сохрани") ? "save" : text.startsWith("развей") ? "develop" : null;
+
+      return { run: () => {
+        if (kind) learn(query, kind, history.recent(query.message.chat.id).last);
+        return answerWithAi(bot, callbackMessage(query), text);
+      } };
+    },
+    // The buttons under /frame and /taste.
+    profileButton(query, entry) {
+      const { preset, clear } = entry.data;
+      const msg = callbackMessage(query);
+      const run = (kind, argument) => ({ run: () => enqueueChatTask(msg.chat.id, () => withMessageAuth(msg, () => {
+        if (messageAuthorized(msg)) return profileCommand(kind, msg, argument);
+      })) });
+
+      if (clear) return run(clear, RESET_WORDS[0]);
+
+      return PRESETS[preset] ? run("frame", Object.values(PRESETS[preset].frame).join(" ")) : { refuse: "Кнопка устарела" };
     },
     // A press under a spark card (src/handlers/actions.js). Only the spark that is still the chat's last one can be
     // changed: an older card would redraw something the person is no longer looking at.
     sparkButton(query, entry) {
-      const { spark: shown, topic = "", reroll, shape, mode, chaos, view } = entry.data;
+      const { spark: shown, topic = "", reroll, shape, mode, chaos, view, rate, vote } = entry.data;
       const chatId = query.message.chat.id;
+
+      // A vote is about the card itself, so it counts even when another spark came after it.
+      if (rate) {
+        if (vote.done) return { refuse: "Эта искра уже оценена" };
+        if (!learn(query, rate, shown)) return { refuse: "Не получилось запомнить" };
+
+        vote.done = true;
+        return { refuse: rate === "like" ? "👍 Учту: похожего будет больше" : "👎 Учту: похожего будет меньше" };
+      }
+
+      if (view === "frame") {
+        const asked = callbackMessage(query);
+
+        return { run: () => enqueueChatTask(chatId, () => withMessageAuth(asked, () => {
+          if (messageAuthorized(asked)) return profileCommand("frame", asked, "");
+        })) };
+      }
+
       const recent = history.recent(chatId);
 
       if (!sameSpark(recent.last, shown)) {
@@ -857,9 +1051,13 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
           })) };
         }
 
-        return { run: () => answerWithAi(bot, msg, () => (messageAuthorized(msg) ? sparkRequest(topic, shown, technique, modeById("deep")) : null), {
+        return { run: () => answerWithAi(bot, msg, () => (messageAuthorized(msg) ? sparkRequest(topic, shown, technique, modeById("deep"), frameLine(msg)) : null), {
           fallback: () => sketchFallback(shown, technique)
         }) };
+      }
+
+      if (reroll && Object.hasOwn(shown, reroll)) {
+        learn(query, "reroll", shown, reroll);
       }
 
       return { run: () => spark(msg, topic, reroll ? { reroll: [reroll], expectLast: shown, mode, chaos } : { shape, expectLast: shown, mode, chaos }) };

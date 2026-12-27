@@ -26,7 +26,6 @@ const { redact } = require("./utils/redact");
 const { admitAuthenticated, admitCallback, admitMessage, messageAuthorized } = require("./handlers/guard");
 const { IDEA_BUTTONS, IDEA_COMMANDS, dateStamp, kindForButton, createIdeaCommands, startSparkCode } = require("./handlers/ideas");
 const { callbackMessage, registerActions } = require("./handlers/actions");
-const { answerWithAi } = require("./handlers/reply");
 
 let bot;
 let ideaCommands;
@@ -202,9 +201,10 @@ function initCommands(telegramBot, { lab: labModule = null } = {}) {
   };
   registerActions(bot, {
     spark: exitLabBefore((query, entry) => ideaCommands.sparkButton(query, entry)),
-    ideas: exitLabBefore((query, entry) => ({ run: () => answerWithAi(bot, callbackMessage(query), entry.data.text) })),
+    ideas: exitLabBefore((query, entry) => ideaCommands.ideasButton(query, entry)),
     daily: exitLabBefore((query, entry) => ideaCommands.dailyButton(query, entry)),
-    word: exitLabBefore((query, entry) => ideaCommands.wordButton(query, entry))
+    word: exitLabBefore((query, entry) => ideaCommands.wordButton(query, entry)),
+    profile: (query, entry) => ideaCommands.profileButton(query, entry)
   });
 
   onUserText(/^\/start(?:@\w+)?(?:\s|$)/, async (msg) => {

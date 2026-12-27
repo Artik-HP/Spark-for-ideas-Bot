@@ -12,6 +12,7 @@ const SCORING = {
   shared: 1,
   sharedCap: 2,
   crossContrast: 1,
+  frame: 1,
   staleTwist: -1
 };
 
@@ -20,8 +21,9 @@ const DEFAULT_CANDIDATES = SCORING.candidates[1];
 const contradict = (a, b) => OPPOSITES.some(([x, y]) => (a.has(x) && b.has(y)) || (a.has(y) && b.has(x)));
 const overlap = (a, b) => [...a].some((tag) => b.has(tag));
 
-// `lastTwist` is the twist of the chat's previous spark, if any.
-function scoreSpark(spark, { lastTwist } = {}) {
+// `lastTwist` is the twist of the chat's previous spark, if any; `favor` is the set of tags the person's frame asks for
+// (src/ideas/profile.js).
+function scoreSpark(spark, { lastTwist, favor } = {}) {
   const entries = Object.entries(spark).map(([name, value]) => ({ name, tags: tagsOf(value) }));
   let score = 0;
   let shared = 0;
@@ -49,6 +51,10 @@ function scoreSpark(spark, { lastTwist } = {}) {
 
   if (lastTwist && spark.twist && overlap(tagsOf(spark.twist), tagsOf(lastTwist))) {
     score += SCORING.staleTwist;
+  }
+
+  if (favor?.size && entries.some(({ tags }) => overlap(tags, favor))) {
+    score += SCORING.frame;
   }
 
   return score;
