@@ -235,7 +235,9 @@ function buildConfig(env = environment(), warn = logger.warn) {
     OPENROUTER_RETRIES: readNumber(env, "OPENROUTER_RETRIES", 1, warn, { min: 0, max: 4, integer: true }),
     // Tokens the bot may spend on chat requests per UTC day; 0 = no limit. Counted in src/services/usage.js.
     AI_DAILY_TOKEN_BUDGET: readNumber(env, "AI_DAILY_TOKEN_BUDGET", 0, warn, { min: 0, integer: true }),
-    // The same for one person; the owner has no personal limit.
+    // The same in US dollars, by the price OpenRouter reports with each answer.
+    AI_DAILY_COST_BUDGET: readNumber(env, "AI_DAILY_COST_BUDGET", 0, warn, { min: 0 }),
+    // The token limit of one person; the owner has none.
     AI_DAILY_USER_TOKEN_BUDGET: readNumber(env, "AI_DAILY_USER_TOKEN_BUDGET", 0, warn, { min: 0, integer: true }),
     // Requests per minute from one address to the website's /api/* (0 = no limit).
     SITE_RATE_LIMIT_PER_MIN: readNumber(env, "SITE_RATE_LIMIT_PER_MIN", 60, warn, { min: 0, max: 100000, integer: true }),

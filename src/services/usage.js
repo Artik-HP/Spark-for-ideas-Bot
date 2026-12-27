@@ -1,8 +1,8 @@
 const { ApiError } = require("../utils/errors");
 
 // Token accounting for the chat requests to OpenRouter: how many requests, prompt and completion tokens (and the cost,
-// when the provider reports it) the bot spent today, how much of it each person did, and two optional daily limits:
-// for the whole bot and for one person. Only numbers are kept, no texts. With the companion store on, today's numbers
+// when the provider reports it) the bot spent today, how much of it each person did, and optional daily limits: tokens
+// and dollars for the whole bot, tokens for one person. Only numbers are kept, no texts. With the companion store on, today's numbers
 // survive a restart (persistTo), otherwise they start from zero. The limits are checked before a request, so requests
 // already on their way may go slightly over: a guard against a runaway loop or a flood, not an accounting system (the
 // provider's dashboard is). While a limit is on, each request is written to disk at once, so that a bot crashing and
@@ -48,10 +48,10 @@ function readSaved(saved, day) {
   return { totals, people, models };
 }
 
-// `budget()` and `personBudget()` return the daily token limits (0 = no limit); functions, so the meter follows the
+// `budget()` and `personBudget()` return the daily token limits, `costBudget()` the one in dollars (0 = no limit); functions, so the meter follows the
 // config it is given. `person()` is the id of the person the current request is made for, or null; `exempt(id)` is true
 // for those the personal limit does not apply to (the owner).
-function createUsageMeter({ budget = () => 0, personBudget = () => 0, person = () => null, exempt = () => false, now = Date.now, maxPeople = MAX_PEOPLE } = {}) {
+function createUsageMeter({ budget = () => 0, costBudget = () => 0, personBudget = () => 0, person = () => null, exempt = () => false, now = Date.now, maxPeople = MAX_PEOPLE } = {}) {
   let current = emptyDay(dayOf(now()));
   const byModel = new Map();
   const people = new Map();
@@ -109,7 +109,7 @@ function createUsageMeter({ budget = () => 0, personBudget = () => 0, person = (
 
       writer?.schedule("usage", save);
 
-      if (budget() > 0 || personBudget() > 0) {
+      if (budget() > 0 || costBudget() > 0 || personBudget() > 0) {
         writer?.flush();
       }
     },
@@ -134,9 +134,9 @@ function createUsageMeter({ budget = () => 0, personBudget = () => 0, person = (
       const limit = budget();
       const day = today();
 
-      if (limit > 0 && day.totalTokens >= limit) {
+      if ((limit > 0 && day.totalTokens >= limit) || (costBudget() > 0 && day.cost >= costBudget())) {
         day.refused += 1;
-        throw new ApiError("Daily AI token budget is spent", { code: "AI_BUDGET_EXCEEDED" });
+        throw new ApiError("Daily AI budget is spent", { code: "AI_BUDGET_EXCEEDED" });
       }
 
       const id = person();
@@ -162,6 +162,7 @@ function createUsageMeter({ budget = () => 0, personBudget = () => 0, person = (
         cost: Math.round(day.cost * 1e6) / 1e6,
         budget: limit,
         budgetLeft: limit > 0 ? Math.max(0, limit - day.totalTokens) : null,
+        costBudget: costBudget(),
         byModel: Object.fromEntries(byModel),
         // How many, never who: this goes to /health/details.
         people: people.size

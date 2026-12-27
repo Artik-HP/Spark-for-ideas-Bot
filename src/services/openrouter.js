@@ -33,6 +33,7 @@ const REQUEST_TIMEOUT_MS = 60000;
 // in, so every path is counted (talk, voice, photos, the lab) without passing an id through the calls.
 const usageMeter = createUsageMeter({
   budget: () => CONFIG.AI_DAILY_TOKEN_BUDGET,
+  costBudget: () => CONFIG.AI_DAILY_COST_BUDGET,
   personBudget: () => CONFIG.AI_DAILY_USER_TOKEN_BUDGET,
   person: contextUserId,
   exempt: isOwner
