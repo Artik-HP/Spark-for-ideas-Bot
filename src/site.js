@@ -128,7 +128,7 @@ function sparkPayload(rng, { shape, botUrl = "", mode = "normal", chaos, seed } 
     mode: chosen.id,
     chaos: profile.chaos,
     ...(seed ? { seed } : {}),
-    sketch: formatLocalIdea(localIdea(spark, drawn.technique, source)),
+    sketch: formatLocalIdea(localIdea(spark, drawn.technique, source, { format: chosen.format })),
     ...(link ? { link } : {})
   };
 }

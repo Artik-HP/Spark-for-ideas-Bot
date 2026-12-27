@@ -19,7 +19,7 @@ const IDEA_BUTTONS = {
 const IDEA_COMMANDS = [
   { command: "idea", description: "Придумать идеи по теме", usage: "/idea тема - придумать идеи (без темы - случайная искра)" },
   { command: "spark", description: "Случайная искра для идеи", usage: "/spark [режим] [проще|конкретнее] [хаос=0-3] [тема] - случайная искра: область и одно-три условия, плюс приём; /spark код - открыть искру по коду" },
-  { command: "modes", description: "Режимы искры и хаос", usage: "/modes - режимы искры (быстрая, глубокая, безумная, бизнес, тех, без AI) и уровни хаоса" },
+  { command: "modes", description: "Режимы искры и хаос", usage: "/modes - режимы искры (быстрая, глубокая, безумная, бизнес, тех, пет-проект, контент, без AI) и уровни хаоса" },
   { command: "challenge", description: "Челлендж дня", usage: "/challenge - одна искра на всех сегодня и задание к ней; /challenge твоя идея - оценка ответа" },
   { command: "word", description: "Идея программы по слову", usage: "/word [windows|android] [слово] - идея программы для Windows 10/11 или Android по одному слову (без платформы - выбрать кнопкой)" },
   { command: "brainstorm", description: "Мозговой штурм по теме", usage: "/brainstorm тема - мозговой штурм: два приёма и много идей" },

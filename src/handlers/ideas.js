@@ -15,7 +15,7 @@ const { STATUS_NAMES, bankStatusLine, renderIdeaCard } = require("../ideas/rende
 const { sparkHistory } = require("../ideas/recent");
 const { INGREDIENTS, drawSparks, formatSpark, formatTechnique, labelOf, techniqueById } = require("../ideas/spark");
 const { decodeSpark, encodeSpark, looksLikeSparkCode } = require("../ideas/code");
-const { CHAOS_LEVELS, DEFAULT_MODE, IDEA_MODES, SPARK_MODES, chaosLabel, clampChaos, modeById, profileFor, resolveMode } = require("../ideas/modes");
+const { CHAOS_LEVELS, DEFAULT_MODE, IDEA_MODES, SPARK_MODES, chaosLabel, clampChaos, modeById, modeFrame, profileFor, resolveMode } = require("../ideas/modes");
 const { toBankIdea } = require("../ideas/present");
 const { PRESETS, createProfiles, describeFrame, describeTaste, frameForModel, parseFrame } = require("../ideas/profile");
 const { looksCredential } = require("../companion/secrets");
@@ -271,14 +271,10 @@ function sparkRequest(topic, spark, technique, mode = DEFAULT_MODE, frame = null
   ].filter(Boolean).join("\n");
 }
 
-// The sketch of a spark without the model (src/ideas/local.js). systemRng: a sketch is a fresh draw each time.
-function localSketch(spark, technique, rng = systemRng) {
-  return formatLocalIdea(localIdea(spark, technique, rng));
-}
-
-// What the person gets when the model fails after a card: the usual apology and a sketch to keep thinking with.
-function sketchFallback(spark, technique) {
-  return localSketch(spark, technique);
+// The sketch of a spark without the model (src/ideas/local.js); also what the person gets after the apology when the
+// model fails. systemRng: a sketch is a fresh draw each time.
+function localSketch(spark, technique, { rng = systemRng, frame = {}, mode, topic } = {}) {
+  return formatLocalIdea(localIdea(spark, technique, rng, { frame, topic, format: mode?.format || frame.format }));
 }
 
 // /modes: every mode and chaos level with what it does, so nobody has to read the code to use them.
@@ -360,8 +356,8 @@ function ideaBlock(idea) {
   ].filter(Boolean).join("\n");
 }
 
-function projectRequest(idea, kind) {
-  return [`${PROJECT_KINDS[kind].heading}.`, ideaBlock(idea), PROJECT_KINDS[kind].ask, "Никаких выдуманных цифр и фактов: где нужна цифра, напиши, как её узнать."].join("\n");
+function projectRequest(idea, kind, frame = null) {
+  return [`${PROJECT_KINDS[kind].heading}.`, ideaBlock(idea), PROJECT_KINDS[kind].ask, ...(frame ? [frame, "Сроки в задании — для обычного случая: подгони их под рамки."] : []), "Никаких выдуманных цифр и фактов: где нужна цифра, напиши, как её узнать."].join("\n");
 }
 
 // Without the bank functions (another character, or the provider refuses tools) the model cannot save: it is told so
@@ -490,17 +486,20 @@ function platformRows(word = "") {
 function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, history = sparkHistory, waits = wordWaits }) {
   const tastes = createProfiles({ store });
 
-  // The frame as a line for the model, or null. Without it the idea is still asked for.
-  function frameLine(msg) {
-    if (!BANK_ENABLED) return null;
+  // The person's frame; empty when there is none or it cannot be read: the answer comes without it.
+  function frameOf(msg) {
+    if (!BANK_ENABLED) return {};
 
     try {
-      return frameForModel(tastes.get(msg.chat.id, msg.from?.id ?? msg.chat.id).frame);
+      return tastes.get(msg.chat.id, msg.from?.id ?? msg.chat.id).frame;
     } catch (error) {
       logger.error("Spark profile failed:", error);
-      return null;
+      return {};
     }
   }
+
+  // The same as a line for the model, or null.
+  const frameLine = (msg, mode) => frameForModel(modeFrame(frameOf(msg), mode));
 
   // A vote is a side effect of a press: when it cannot be written down, the press itself still works.
   function learn(query, kind, spark, ingredient) {
@@ -701,12 +700,12 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
 
       // "Искра без AI": the sketch comes from the local algorithm, and the model is not asked at all.
       if (!mode.ai) {
-        await send(chatId, localSketch(first, drawn.technique, rng));
+        await send(chatId, localSketch(first, drawn.technique, { rng, frame: frameOf(msg), mode, topic }));
         return;
       }
 
-      request = sparkRequest(topic, first, drawn.technique, mode, frameLine(msg));
-      fallback = () => sketchFallback(first, drawn.technique);
+      request = sparkRequest(topic, first, drawn.technique, mode, frameLine(msg, mode));
+      fallback = () => localSketch(first, drawn.technique, { frame: frameOf(msg), mode, topic });
     }));
     const ideas = answerWithAi(bot, msg, () => request, { fallback: () => fallback?.() });
 
@@ -782,8 +781,8 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
       ask(() => {
         const fresh = read(code);
 
-        return fresh ? projectRequest(fresh, projectKind) : null;
-      }, () => localProject(read(code) || idea, projectKind));
+        return fresh ? projectRequest(fresh, projectKind, frameLine(msg)) : null;
+      }, () => localProject(read(code) || idea, projectKind, frameOf(msg)));
     }
   }
 
@@ -1107,12 +1106,12 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
 
         if (view === "local") {
           return { run: () => enqueueChatTask(chatId, () => withMessageAuth(msg, async () => {
-            if (messageAuthorized(msg)) await send(chatId, localSketch(shown, technique));
+            if (messageAuthorized(msg)) await send(chatId, localSketch(shown, technique, { frame: frameOf(msg), mode: modeById(mode), topic }));
           })) };
         }
 
-        return { run: () => answerWithAi(bot, msg, () => (messageAuthorized(msg) ? sparkRequest(topic, shown, technique, modeById("deep"), frameLine(msg)) : null), {
-          fallback: () => sketchFallback(shown, technique)
+        return { run: () => answerWithAi(bot, msg, () => (messageAuthorized(msg) ? sparkRequest(topic, shown, technique, modeById("deep"), frameLine(msg, modeById(mode))) : null), {
+          fallback: () => localSketch(shown, technique, { frame: frameOf(msg), mode: modeById(mode), topic })
         }) };
       }
 

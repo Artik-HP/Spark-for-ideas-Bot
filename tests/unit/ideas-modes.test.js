@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { SPARK_POOLS, MODE_POOLS, CONFLICTS, DOMAIN_CATEGORIES, TECHNIQUES } = require("../../src/ideas/catalog");
 const { SPARK_SHAPES, composeSpark, drawSparks, isCoherent, shapeTable } = require("../../src/ideas/spark");
-const { CHAOS_LEVELS, SPARK_MODES, MODE_IDS, modeById, resolveMode, clampChaos, profileFor } = require("../../src/ideas/modes");
+const { CHAOS_LEVELS, SPARK_MODES, MODE_IDS, modeById, modeFrame, resolveMode, clampChaos, profileFor } = require("../../src/ideas/modes");
 const { createSeededRng, normalizeSeed, randomSeed, dailySeed } = require("../../src/ideas/random");
 const { decodeSpark, encodeSpark } = require("../../src/ideas/code");
 const { systemRng } = require("../../src/companion/rules");
@@ -23,7 +23,7 @@ test("пулы режимов: плоские строки без разметк
 });
 
 test("совместимость: значения конфликтов есть в пулах; у каждой области группа; искры не содержат конфликтных пар", () => {
-  const known = new Set(Object.values(SPARK_POOLS).flat());
+  const known = new Set([...Object.values(SPARK_POOLS), ...Object.values(MODE_POOLS)].flat());
 
   for (const pair of CONFLICTS) {
     for (const value of pair) {
@@ -61,11 +61,13 @@ test("скрещивание: вторая область всегда из др
 });
 
 test("режимы: каждый находится по словам, у каждого непустая таблица форм; искры режима — из его пулов", () => {
-  assert.deepEqual(MODE_IDS, ["normal", "quick", "deep", "crazy", "business", "tech", "local"]);
+  assert.deepEqual(MODE_IDS, ["normal", "quick", "deep", "crazy", "business", "tech", "pet", "content", "local"]);
   assert.equal(resolveMode("Бизнес").id, "business");
   assert.equal(resolveMode("бизнес-искра").id, "business");
   assert.equal(resolveMode("безумно").id, "crazy");
   assert.equal(resolveMode("локально").id, "local");
+  assert.equal(resolveMode("Пет-проект").id, "pet");
+  assert.equal(resolveMode("контент-искра").id, "content");
   assert.equal(resolveMode("кофейня"), null);
   assert.equal(resolveMode(""), null);
 
@@ -180,4 +182,22 @@ test("хаос в режиме со своими пулами: странные 
   assert.deepEqual(profileFor(tech, 3).pools.twists, MODE_POOLS.wildTwists, "безумно — только странные");
   assert.deepEqual(profileFor(tech, 3).pools.domains, MODE_POOLS.techDomains, "области режима остаются");
   assert.ok(profileFor(modeById("business"), 3).pools.twists.includes(MODE_POOLS.businessTwists[0]), "бизнес решает про повороты сам");
+});
+
+test("пет-проект и контент: свои пулы на любом хаосе, без больших масштабов; режим важнее сохранённого формата", () => {
+  for (const { level } of CHAOS_LEVELS) {
+    const pet = profileFor(modeById("pet"), level).pools;
+    const content = profileFor(modeById("content"), level).pools;
+
+    assert.deepEqual([pet.domains, content.domains, content.constraints], [MODE_POOLS.petDomains, MODE_POOLS.contentDomains, MODE_POOLS.contentConstraints]);
+    assert.ok(pet.levels.length >= 20 && !pet.levels.includes("амбициозно: год и инвесторы"));
+    assert.ok(pet.resources.length >= 20 && !pet.resources.includes("пустой гараж"));
+    assert.equal(content.twists.includes(MODE_POOLS.wildTwists[0]), level >= 2);
+    assert.ok(content.twists.includes(MODE_POOLS.contentTwists[0]));
+  }
+
+  assert.deepEqual(modeFrame({ time: "вечер", format: "бизнес" }, modeById("content")), { time: "вечер", format: "контент" });
+  assert.deepEqual(modeFrame({ time: "вечер" }, modeById("content")), { time: "вечер" }, "не сказанное не приписывается");
+  assert.deepEqual(modeFrame({ format: "бизнес" }, modeById("deep")), { format: "бизнес" });
+  assert.deepEqual(modeFrame({ format: "бизнес" }, null), { format: "бизнес" });
 });

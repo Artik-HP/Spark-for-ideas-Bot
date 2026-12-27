@@ -7,7 +7,7 @@ const { withApp } = require("../helpers/app");
 const { reply, failure } = require("../helpers/fakeOpenRouter");
 const { MODE_POOLS, SPARK_LABELS } = require("../../src/ideas/catalog");
 const { emptyData } = require("../../src/companion/store");
-const { IDEAS, inlineKeyboard, say, userTurnOf } = require("../helpers/ideasChat");
+const { IDEAS, inlineKeyboard, readStore, say, toolCalls, userTurnOf } = require("../helpers/ideasChat");
 
 const LABEL_KEYS = Object.fromEntries(Object.entries(SPARK_LABELS).map(([key, label]) => [label, key]));
 
@@ -274,5 +274,40 @@ test("два /evolve подряд: вторая эволюция видит ве
     assert.match(request, /^🧬 Эволюция идеи\./);
     assert.doesNotMatch(request, /вызови idea_update/);
     assert.match(request, /\/style идеи/);
+  });
+});
+
+test("рамки доходят до наброска, до модели и до шаблона проекта; режим важнее сохранённого формата", async () => {
+  await withApp({ env: IDEAS }, async ({ app, tg, or }) => {
+    await say(tg, 5820, "/frame вечер даром бизнес навыки гитара");
+
+    const [card, sketch] = await say(tg, 5820, "/spark локально дворовый концерт", { count: 2 });
+
+    assert.match(card, /^📦 Искра без AI/);
+    assert.match(sketch, /Тема: «дворовый концерт»[\s\S]*Твои рамки: время — один вечер; бюджет — без денег; формат — бизнес; навыки — гитара\.[\s\S]*Дешёвая проверка сегодня же/);
+    assert.equal(or.chatRequests().length, 0);
+
+    or.chat = () => reply("три идеи");
+    const [content] = await say(tg, 5820, "/spark контент", { count: 2 });
+
+    assert.match(content, /^🎬 Контент-искра/);
+    assert.ok(MODE_POOLS.contentDomains.includes(cardSpark(content).domain));
+    assert.match(userTurnOf(or), /темы первых трёх выпусков/);
+    assert.match(userTurnOf(or), /Рамки человека[^\n]*формат — контент/);
+
+    const [again] = await pressAndWait(tg, 5820, lastKeyboard(tg), "📦 Без AI");
+
+    assert.match(again, /Выпуски: назови площадку/, "кнопка помнит режим карточки");
+
+    or.chat = () => toolCalls(["ideas_present", { ideas: [{ title: "Концерт", pitch: "Один вечер во дворе", first_step: "Позвать соседа" }] }]);
+    await say(tg, 5820, "идея");
+    await pressAndWait(tg, 5820, lastKeyboard(tg), "💾 1");
+    const [{ id }] = readStore(app).ideas["5820:5820"];
+
+    or.chat = () => failure(503, "down");
+    const [plan] = await say(tg, 5820, `/project ${id} план`);
+
+    assert.match(userTurnOf(or), /Рамки человека[\s\S]*Сроки в задании — для обычного случая/);
+    assert.match(plan, /1\. Первые 15 минут: /);
   });
 });

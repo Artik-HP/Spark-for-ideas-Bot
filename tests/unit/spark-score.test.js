@@ -15,7 +15,7 @@ test("теги: каждое значение из списков есть в к
     assert.deepEqual(values.filter((value) => !known.has(value)), [], `${tag}: значений нет в каталоге`);
   }
 
-  for (const value of [...SPARK_POOLS.domains, ...MODE_POOLS.techDomains, ...MODE_POOLS.businessDomains]) {
+  for (const value of [...SPARK_POOLS.domains, ...MODE_POOLS.techDomains, ...MODE_POOLS.businessDomains, ...MODE_POOLS.petDomains, ...MODE_POOLS.contentDomains]) {
     assert.ok(tagsOf(value).size, `у области «${value}» нет тега`);
   }
 

@@ -26,9 +26,9 @@ const ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
 
 // Which mode pools extend which base pool. Their values have ids in the ledger list of the base pool.
 const CODE_EXTRAS = {
-  domains: ["techDomains", "businessDomains"],
-  constraints: ["techConstraints"],
-  twists: ["wildTwists", "businessTwists"],
+  domains: ["techDomains", "businessDomains", "petDomains", "contentDomains"],
+  constraints: ["techConstraints", "contentConstraints"],
+  twists: ["wildTwists", "businessTwists", "contentTwists"],
   audiences: ["businessAudiences"]
 };
 

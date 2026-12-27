@@ -128,7 +128,7 @@ test("реестр id: каждое значение каталога и каж�
     assert.ok(LEDGER.pools[name].length >= size, `${name}: снимок 1.2 — начало реестра`);
   }
 
-  assert.deepEqual(Object.keys(MODE_POOLS).sort(), ["businessAudiences", "businessDomains", "businessTwists", "techConstraints", "techDomains", "wildTwists"], "новый пул режима — в CODE_EXTRAS и реестр");
+  assert.deepEqual(Object.keys(MODE_POOLS).sort(), ["businessAudiences", "businessDomains", "businessTwists", "contentConstraints", "contentDomains", "contentTwists", "petDomains", "techConstraints", "techDomains", "wildTwists"], "новый пул режима — в CODE_EXTRAS и реестр");
 });
 
 test("границы: значение не из реестра, неизвестный приём и пять ингредиентов — ошибка кодирования", () => {

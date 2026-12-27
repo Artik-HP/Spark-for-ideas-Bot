@@ -3,7 +3,7 @@
 // the landing page) read the same lists, and src/ideas/prompt.md names the techniques the same way.
 // Every entry is one flat line: no line breaks, no markup (tests/unit/ideas-catalog.test.js checks that).
 
-const { MORE_DOMAIN_GROUPS, MORE_POOLS, MORE_MODE_POOLS, MODE_DOMAIN_GROUPS, MORE_CONFLICTS } = require("./catalog-more");
+const { MORE_DOMAIN_GROUPS, MORE_POOLS, MORE_MODE_POOLS, PERSONAL_MODE_POOLS, MODE_DOMAIN_GROUPS, MORE_CONFLICTS } = require("./catalog-more");
 
 const SPARK_POOLS = {
   domains: [
@@ -176,6 +176,8 @@ const MODE_POOLS = {
 for (const [name, values] of Object.entries(MORE_MODE_POOLS)) {
   MODE_POOLS[name].push(...values);
 }
+
+Object.assign(MODE_POOLS, PERSONAL_MODE_POOLS);
 
 CONFLICTS.push(...MORE_CONFLICTS);
 

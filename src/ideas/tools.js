@@ -4,7 +4,7 @@ const { looksCredential } = require("../companion/secrets");
 const bank = require("./bank");
 const { TECHNIQUES } = require("./catalog");
 const { INGREDIENTS, SHAPE_NAMES, drawSparks, formatSpark, labelOf } = require("./spark");
-const { SPARK_MODES, MAX_CHAOS, modeById, profileFor } = require("./modes");
+const { SPARK_MODES, MAX_CHAOS, modeById, modeFrame, profileFor } = require("./modes");
 const { encodeSpark } = require("./code");
 const { createProfiles, frameForModel } = require("./profile");
 const { PRESENT_DEFINITION, ideasPresent } = require("./present");
@@ -71,7 +71,7 @@ const IDEA_TOOL_DEFINITIONS = [
         properties: {
           count: { type: "integer", minimum: 1, maximum: 3, description: "How many different sparks (default 1)" },
           shape: { type: "string", enum: SHAPE_NAMES, description: "Which ingredients: minimal (area and twist, the most freedom), classic (area, constraint, twist), audience_twist, audience_constraint, maximal (area, constraint, twist, audience: the most concrete), problem_twist and problem_audience (start from a problem), resourceful and builder (start from what is at hand), cross (two areas and a twist). Omit to let the server choose" },
-          mode: { type: "string", enum: MODEL_MODES, description: "normal (default), quick (one short idea), deep (one idea in depth), crazy (the boldest combinations), business (products and money), tech (programs, bots, sites, AI agents, APIs)" },
+          mode: { type: "string", enum: MODEL_MODES, description: "normal (default), quick (one short idea), deep (one idea in depth), crazy (the boldest combinations), business (products and money), tech (programs, bots, sites, AI agents, APIs), pet (a hobby project for oneself), content (channels, series, texts)" },
           chaos: { type: "integer", minimum: 0, maximum: MAX_CHAOS, description: "How bold the draw is: 0 calm, 1 usual, 2 bold, 3 wild. Omit for the mode's own level" },
           technique: { type: "string", enum: TECHNIQUES.map((technique) => technique.id), description: "Use this technique instead of a random one, when the person asked for a specific one" },
           reroll: { type: "array", items: { type: "string", enum: INGREDIENTS }, maxItems: INGREDIENTS.length, description: "Redraw only these ingredients of the last single spark in this chat and keep the rest; an ingredient it did not have is added. Not combined with count or shape" }
@@ -197,7 +197,7 @@ function ideaSpark(args, ctx) {
     }
 
     const { id, name, how } = drawn.technique;
-    const frame = frameForModel(tastes.get(ctx.chatId, ctx.userId).frame);
+    const frame = frameForModel(modeFrame(tastes.get(ctx.chatId, ctx.userId).frame, mode));
 
     return ok({
       sparks: drawn.sparks,
