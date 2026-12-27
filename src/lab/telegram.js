@@ -17,6 +17,7 @@ const schema = require("./schemas");
 const logger = require("../utils/logger");
 const { AsyncLocalStorage } = require("async_hooks");
 const { auth, runWithLease } = require("../services/auth");
+const { AI_LIMIT_MESSAGES } = require("../services/usage");
 const { requestLabCompletion } = require("../services/openrouter");
 
 const ERRORS = {
@@ -235,7 +236,7 @@ class LabTelegram {
       logger.warn("Lab action failed", { name: error.name,
         code: /^[A-Z0-9_]{1,40}$/.test(error.code || "") ? error.code : null,
         reason: /^LAB_[A-Z_]+$/.test(error.message) ? error.message : null });
-      await this.bot.sendMessage(ctx.chatId, ERRORS[error.message] ||
+      await this.bot.sendMessage(ctx.chatId, ERRORS[error.message] || AI_LIMIT_MESSAGES[error.code] ||
         (error.status ? `AI-запрос не завершён (HTTP ${error.status}). Повтора не было.` :
           "Не удалось обработать данные. Проверь формат и ограничения. Незавершённый результат не выдан как готовый. /lab — открыть меню."));
     }

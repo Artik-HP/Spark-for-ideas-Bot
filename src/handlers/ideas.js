@@ -11,7 +11,7 @@ const { getStore } = require("../companion/store");
 const { TECHNIQUES } = require("../ideas/catalog");
 const bank = require("../ideas/bank");
 const { BANK_ENABLED, IDEA_BUTTONS, IDEA_COMMANDS } = require("../ideas/commands");
-const { STATUS_NAMES, bankStatusLine, renderIdeaCard } = require("../ideas/render");
+const { STATUS_NAMES, bankStatusLine, guessedLine, renderIdeaCard } = require("../ideas/render");
 const { sparkHistory } = require("../ideas/recent");
 const { INGREDIENTS, drawSparks, formatSpark, formatTechnique, labelOf, techniqueById } = require("../ideas/spark");
 const { decodeSpark, encodeSpark, looksLikeSparkCode } = require("../ideas/code");
@@ -253,9 +253,36 @@ const SPARK_CODE_REFUSALS = {
   spark_code_invalid: "Код искры не подошёл: проверь, что он скопирован целиком. Новая искра: /spark."
 };
 
-// The daily spark (/daily): a card without AI; the ideas come only when the person presses the button.
-function renderDailyCard(spark, technique) {
-  return ["☀️ Искра дня", formatSpark(spark), "", formatTechnique(technique), "", "Идеи к ней — по кнопке. Выключить: /daily off."].join("\n");
+// The daily spark (/daily): a card without AI; the ideas come only when the person presses the button. `forgotten` is an
+// idea of the bank to come back to (bank.forgottenFor), or null.
+function renderDailyCard(spark, technique, forgotten = null) {
+  return [
+    "☀️ Искра дня",
+    formatSpark(spark),
+    "",
+    formatTechnique(technique),
+    ...(forgotten ? [
+      "",
+      `🕰 Идея ждёт уже ${forgotten.days} дн.: «${forgotten.title}»`,
+      forgotten.next_step ? `Шаг: ${forgotten.next_step}` : null,
+      `Открыть: /ideas show ${forgotten.id}`
+    ] : []),
+    "",
+    `Идеи к ${forgotten ? "искре" : "ней"} — по кнопке. Выключить: /daily off.`
+  ].filter((line) => line !== null).join("\n");
+}
+
+// What can be done with a forgotten idea right under the daily spark. Everything but "Развить" works without the model.
+const REVISIT_STATUSES = {
+  parked: { button: "💤 Отложить", done: "💤 Отложил" },
+  done: { button: "✅ Уже сделана", done: "✅ Отметил как готовую" }
+};
+
+function revisitRow({ id }) {
+  return [
+    { text: "🧬 Развить", data: { revisit: id } },
+    ...Object.entries(REVISIT_STATUSES).map(([status, { button }]) => ({ text: button, data: { revisit: id, status } }))
+  ];
 }
 
 // The request the model receives after the card was shown: it must not retell the card. The mode says what kind of
@@ -436,6 +463,7 @@ function renderIdeas(result, { query = "", status = null, page = 1, bankTotal = 
 
   return [
     header,
+    guessedLine(result.guessed),
     "",
     items.join("\n\n"),
     result.has_more ? `\nПоказаны ${from}–${from + ideas.length - 1} из ${matched}. Дальше: ${ideasCommand({ status, query }, page + 1)}` : null,
@@ -584,6 +612,34 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
         { text: "🧬 Развить её", data: { evolve: id } },
         { text: exact ? "Обновить этой" : "💾 Сохранить отдельно", data: { save: shown } }
       ]]);
+    } catch (error) {
+      logger.error("Idea bank command error:", error);
+      return send(chatId, "Банк идей сейчас недоступен. Попробуй позже.");
+    }
+  }
+
+  // The idea to come back to with the daily spark, or null: without a bank, or when it cannot be read, the spark comes
+  // alone.
+  function forgottenOf(chatId, userId) {
+    if (!BANK_ENABLED) return null;
+
+    try {
+      return bank.forgottenFor(store(), chatId, userId);
+    } catch (error) {
+      logger.error("Idea bank command error:", error);
+      return null;
+    }
+  }
+
+  async function closeForgotten(msg, id, status) {
+    const chatId = msg.chat.id;
+
+    try {
+      const result = bank.setStatusFor(store(), chatId, msg.from?.id ?? chatId, id, status);
+
+      return await send(chatId, result.ok
+        ? `${REVISIT_STATUSES[status].done}: «${result.idea.title}». Больше о ней не напомню.`
+        : "Идеи с таким кодом нет.");
     } catch (error) {
       logger.error("Idea bank command error:", error);
       return send(chatId, "Банк идей сейчас недоступен. Попробуй позже.");
@@ -1018,17 +1074,35 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
       }
 
       const [first] = drawn.sparks;
-      const keyboard = actions.create({ chatId, userId, kind: "daily", anySession: true,
-        rows: [[{ text: "💡 Идеи к этой искре", data: { spark: first, technique: drawn.technique.id } }]] });
-      const sent = await bot.sendMessage(chatId, renderDailyCard(first, drawn.technique), { reply_markup: keyboard.markup });
+      const forgotten = forgottenOf(chatId, userId);
+      const keyboard = actions.create({ chatId, userId, kind: "daily", anySession: true, rows: [
+        [{ text: "💡 Идеи к этой искре", data: { spark: first, technique: drawn.technique.id } }],
+        ...(forgotten ? [revisitRow(forgotten)] : [])
+      ] });
+      const sent = await bot.sendMessage(chatId, renderDailyCard(first, drawn.technique, forgotten), { reply_markup: keyboard.markup });
 
       keyboard.attach(sent.message_id);
       clearKeyboard(bot, chatId, keyboard.previousMessageId);
+
+      // Only after the card has arrived; a failure here must not send the whole card again.
+      if (forgotten) {
+        try {
+          bank.markRevisitedFor(store(), chatId, userId, forgotten.id);
+        } catch (error) {
+          logger.error("Idea bank command error:", error);
+        }
+      }
     },
     // The pressed spark becomes the chat's last one again inside the chat task, right before the model is asked, like a
     // spark code: a spark drawn after it (or the history expiring before the 24-hour button) must not be what
     // "поменяй поворот" changes then.
     dailyButton(query, entry) {
+      if (entry.data.revisit) {
+        const { revisit: id, status } = entry.data;
+
+        return { run: () => pressTask(query, (msg) => (status ? closeForgotten(msg, id, status) : workOnIdeas("evolve", msg, id))) };
+      }
+
       const technique = techniqueById(entry.data.technique);
 
       if (!technique) {

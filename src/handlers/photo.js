@@ -13,6 +13,7 @@ const {
 } = require("../services/telegram");
 const { admitMessage, showTyping, messageAuthorized } = require("./guard");
 const { withMessageAuth } = require("../services/auth");
+const { aiFailureMessage } = require("./reply");
 
 const IMAGE_ERROR_MESSAGE = "Не получилось прочитать изображение. Попробуй другое или поменьше размером.";
 const UNSUPPORTED_IMAGE_MESSAGE = "Этот формат изображения не поддерживается. Отправь JPEG, PNG, WebP или GIF.";
@@ -161,7 +162,7 @@ function registerPhotoHandler(bot) {
       } catch (error) {
         if (!messageAuthorized(msg)) return;
         logger.error("Image recognition error:", error);
-        await trySendMessage(bot, chatId, isFileTooLargeError(error) ? buildImageTooLargeMessage() : IMAGE_ERROR_MESSAGE);
+        await trySendMessage(bot, chatId, isFileTooLargeError(error) ? buildImageTooLargeMessage() : aiFailureMessage(error, IMAGE_ERROR_MESSAGE));
       }
     }));
   }));

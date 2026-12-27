@@ -101,7 +101,7 @@ const IDEA_TOOL_DEFINITIONS = [
     type: "function",
     function: {
       name: "idea_list",
-      description: "Look through the person's saved ideas, newest first. With a query, the ideas that contain its words come first. Use it when the person asks what they already have, or before building on or repeating an earlier idea. has_more=true means there is a next page: call again with offset.",
+      description: "Look through the person's saved ideas, newest first. With a query, the ideas that contain its words come first; guessed lists the words that were matched only as typos: say that you show similar ones. Use it when the person asks what they already have, or before building on or repeating an earlier idea. has_more=true means there is a next page: call again with offset.",
       parameters: {
         type: "object",
         properties: {

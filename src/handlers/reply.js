@@ -4,13 +4,18 @@ const { trySendMessage } = require("../utils/safe");
 const { respond } = require("../companion/engine");
 const { getBotToBotReplyOptions, enqueueChatTask, sendAIResponse } = require("../services/telegram");
 const { withMessageAuth } = require("../services/auth");
+const { AI_LIMIT_MESSAGES } = require("../services/usage");
 const { getPersona } = require("../services/memory");
 const { BANK_ENABLED } = require("../ideas/commands");
 const { actions, clearKeyboard, ideaReplyRows, presentedRows } = require("./actions");
 const { showTyping, messageAuthorized } = require("./guard");
 
 const AI_ERROR_MESSAGE = "Не получилось получить ответ от ИИ. Попробуй ещё раз чуть позже.";
-const AI_BUDGET_MESSAGE = "Дневной лимит запросов к ИИ на сегодня исчерпан, завтра он обнулится. Без ИИ работают /spark локально, /challenge и банк идей.";
+
+// The text for a failed request: a spent daily limit explains itself, anything else gets the caller's apology.
+function aiFailureMessage(error, apology = AI_ERROR_MESSAGE) {
+  return AI_LIMIT_MESSAGES[error?.code] || apology;
+}
 
 // Buttons under a reply with ideas ("Развей 2", "💾 2", "🔁 Ещё", "📊 Оцени"): only for people, only in the ideas
 // character. Ideas handed over as data (ideas_present) always get them; in a plain text the reply must number at least
@@ -72,7 +77,7 @@ async function replyWithAi(bot, msg, aiText, { fallback } = {}) {
       logger.error("AI fallback failed:", fallbackError);
     }
 
-    const apology = error?.code === "AI_BUDGET_EXCEEDED" ? AI_BUDGET_MESSAGE : AI_ERROR_MESSAGE;
+    const apology = aiFailureMessage(error);
 
     for (const part of splitMessage(spare ? `${apology}\n\n${spare}` : apology)) {
       await trySendMessage(bot, chatId, part);
@@ -95,7 +100,7 @@ function answerWithAi(bot, msg, aiText, options = {}) {
 
 module.exports = {
   AI_ERROR_MESSAGE,
-  AI_BUDGET_MESSAGE,
+  aiFailureMessage,
   answerWithAi,
   replyWithAi
 };

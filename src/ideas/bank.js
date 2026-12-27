@@ -1,5 +1,6 @@
 const crypto = require("crypto");
-const { comparableText, searchText, searchTokens } = require("../utils/text");
+const { comparableText, searchTokens } = require("../utils/text");
+const { rankByQuery } = require("../utils/search");
 
 // The idea bank: ideas a person decided to keep. They live in the companion store (src/companion/store.js) under
 // data.ideas["<chatId>:<userId>"], exactly like saved facts: private to the person in that chat, so ideas from a
@@ -53,12 +54,6 @@ function newId(list) {
   } while (list.some((idea) => idea.id === id));
 
   return id;
-}
-
-// The query and the idea are normalized by one rule (utils/text.js), so "елка" finds "ёлка" and the other way round.
-function score(idea, tokens) {
-  const haystack = searchText(`${idea.title} ${idea.pitch} ${idea.tags.join(" ")}`);
-  return tokens.filter((token) => haystack.includes(token)).length;
 }
 
 function cleanTags(tags) {
@@ -283,28 +278,21 @@ function revertFor(store, chatId, userId, id, rev, now = Date.now()) {
   return store.change((data) => revertIdea(data, scopeKey(chatId, userId), id, rev, now));
 }
 
-// Newest first. With a query, ideas are ranked by how many of its words they contain and others are left out.
+// Newest first. With a query, ideas are ranked by how many of its words they contain and others are left out
+// (src/utils/search.js); `guessed` lists the words found only as typos, so the answer can say so.
 // `offset` pages through a long bank; `has_more` says whether a next page exists.
 function listIdeas(data, scope, { query, status, limit = 10, offset = 0 } = {}) {
-  const tokens = searchTokens(query);
-  let ideas = (data.ideas[scope] || []).filter((idea) => !status || idea.status === status);
-  const total = ideas.length;
-
-  if (tokens.length) {
-    ideas = ideas
-      .map((idea) => ({ idea, hits: score(idea, tokens) }))
-      .filter((entry) => entry.hits > 0)
-      .sort((a, b) => b.hits - a.hits || b.idea.updatedAt - a.idea.updatedAt)
-      .map((entry) => entry.idea);
-  } else {
-    ideas = ideas.slice().sort((a, b) => b.updatedAt - a.updatedAt);
-  }
+  const newest = (data.ideas[scope] || []).filter((idea) => !status || idea.status === status).sort((a, b) => b.updatedAt - a.updatedAt);
+  const total = newest.length;
+  const { ranked, guessed } = rankByQuery(newest, (idea) => `${idea.title} ${idea.pitch} ${idea.tags.join(" ")}`, query);
+  const ideas = ranked || newest;
 
   return {
     total,
     matched: ideas.length,
     ideas: ideas.slice(offset, offset + limit).map(describeIdea),
     ...(offset ? { offset } : {}),
+    ...(guessed.length ? { guessed } : {}),
     has_more: offset + limit < ideas.length
   };
 }
@@ -362,6 +350,50 @@ function countsFor(store, chatId, userId) {
 
     return { total: list.length, counts };
   });
+}
+
+// Forgotten ideas: new or in work, untouched for two weeks. The daily spark offers one of them now and then: the one
+// left alone the longest, the same idea at most once in two weeks and any idea at most once in three days, so that a big
+// old bank does not turn into daily nagging. An idea with a reminder already has its own way back. `revisitedAt` is when
+// it was offered; it is not a change of the idea, so it moves neither the date of the idea nor its place in the list.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const REVISIT = { idleMs: 14 * DAY_MS, gapMs: 3 * DAY_MS, statuses: ["new", "exploring"] };
+
+function forgottenIdea(data, scope, now) {
+  const list = data.ideas[scope] || [];
+
+  if (list.some((idea) => now - (idea.revisitedAt || 0) < REVISIT.gapMs)) {
+    return null;
+  }
+
+  const reminded = new Set((data.reminders || []).filter((item) => item.ideaId && `${item.chatId}:${item.userId}` === scope).map((item) => item.ideaId));
+  const touched = (idea) => Math.max(idea.updatedAt, idea.revisitedAt || 0);
+  const [idea] = list
+    .filter((entry) => REVISIT.statuses.includes(entry.status) && !reminded.has(entry.id) && now - touched(entry) >= REVISIT.idleMs)
+    .sort((a, b) => touched(a) - touched(b));
+
+  return idea ? { ...describeIdea(idea), days: Math.floor((now - idea.updatedAt) / DAY_MS) } : null;
+}
+
+function forgottenFor(store, chatId, userId, now = Date.now()) {
+  return store.view((data) => forgottenIdea(data, scopeKey(chatId, userId), now));
+}
+
+function markRevisitedFor(store, chatId, userId, id, now = Date.now()) {
+  return store.change((data) => {
+    const idea = (data.ideas[scopeKey(chatId, userId)] || []).find((entry) => entry.id === id);
+
+    if (!idea) {
+      return fail("not_found", { id });
+    }
+
+    idea.revisitedAt = now;
+    return ok({ id });
+  });
+}
+
+function setStatusFor(store, chatId, userId, id, status, now = Date.now()) {
+  return store.change((data) => updateIdea(data, scopeKey(chatId, userId), id, { status }, false, now));
 }
 
 // The chat id of a "<chatId>:<userId>" scope when it belongs to `userId`, or null. Chat ids may be negative (groups).
@@ -424,6 +456,9 @@ module.exports = {
   removeFor,
   clearFor,
   countsFor,
+  forgottenFor,
+  markRevisitedFor,
+  setStatusFor,
   chatOfScope,
   exportFor,
   digestFor
