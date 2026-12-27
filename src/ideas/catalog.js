@@ -3,6 +3,8 @@
 // the landing page) read the same lists, and src/ideas/prompt.md names the techniques the same way.
 // Every entry is one flat line: no line breaks, no markup (tests/unit/ideas-catalog.test.js checks that).
 
+const { MORE_DOMAIN_GROUPS, MORE_POOLS, MORE_MODE_POOLS, MODE_DOMAIN_GROUPS, MORE_CONFLICTS } = require("./catalog-more");
+
 const SPARK_POOLS = {
   domains: [
     "школьная столовая", "городской двор", "библиотека", "автобусная остановка", "семейный ужин",
@@ -89,8 +91,18 @@ const DOMAIN_GROUPS = {
   природа: ["огород на балконе", "собака на прогулке", "переработка мусора", "рыбалка", "дача"]
 };
 
+for (const [group, areas] of Object.entries(MORE_DOMAIN_GROUPS)) {
+  DOMAIN_GROUPS[group].push(...areas);
+  SPARK_POOLS.domains.push(...areas);
+}
+
+for (const [name, values] of Object.entries(MORE_POOLS)) {
+  SPARK_POOLS[name].push(...values);
+}
+
+// Base areas and the areas of the modes, each with its group.
 const DOMAIN_CATEGORIES = Object.fromEntries(
-  Object.entries(DOMAIN_GROUPS).flatMap(([group, domains]) => domains.map((domain) => [domain, group]))
+  Object.entries({ ...DOMAIN_GROUPS, ...MODE_DOMAIN_GROUPS }).flatMap(([group, domains]) => domains.map((domain) => [domain, group]))
 );
 
 // Pairs that never meet in one spark: they contradict each other ("для двоих" and "для всего района") or say the same
@@ -160,6 +172,12 @@ const MODE_POOLS = {
     "фермеры", "организаторы мероприятий", "новосёлы", "спортсмены-любители", "люди на удалёнке"
   ]
 };
+
+for (const [name, values] of Object.entries(MORE_MODE_POOLS)) {
+  MODE_POOLS[name].push(...values);
+}
+
+CONFLICTS.push(...MORE_CONFLICTS);
 
 // `name` is how prompt.md and /techniques call the technique; `how` is the instruction the model gets with a spark.
 const TECHNIQUES = [
