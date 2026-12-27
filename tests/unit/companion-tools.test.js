@@ -196,6 +196,7 @@ test("память: поиск не различает «ё» и «е», как 
   call(me, "memory_save", { text: "Живет за городом" });
 
   assert.deepEqual(call(me, "memory_search", { query: "елочные" }).facts, ["Любит ёлочные игрушки"]);
+  assert.deepEqual(call(me, "memory_search", { query: "игружки" }), { ok: true, facts: ["Любит ёлочные игрушки"], total: call(me, "memory_search", {}).total, guessed: ["игружки"] });
   assert.deepEqual(call(me, "memory_search", { query: "живёт" }).facts, ["Живет за городом"]);
 });
 

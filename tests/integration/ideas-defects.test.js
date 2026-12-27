@@ -34,11 +34,20 @@ test("D1: функция отказала, модель промолчала —
       const rounds = record.body.messages.filter((message) => message.role === "tool").length;
 
       if (rounds === 0) return toolCalls(["idea_save", SECRET_IDEA]);
-      return rounds === 1 ? toolCalls(["idea_save", { ...GOOD_IDEA, title: "Почта без паролей" }]) : reply("");
+      return rounds === 1 ? toolCalls(["idea_save", { title: "Почта без паролей", pitch: "Письма открываются отпечатком пальца." }]) : reply("");
     };
     assert.deepEqual(await say(tg, 5201, "сохрани ещё раз"), ["Готово."]);
 
-    callsThen(or, [["idea_save", { ...GOOD_IDEA, title: "Третья" }], ["memory_save", { text: "мой пароль 123456" }]], "");
+    // Fixed the secret, then met a lookalike: the person hears about the lookalike, not about the secret.
+    or.chat = (record) => {
+      const rounds = record.body.messages.filter((message) => message.role === "tool").length;
+
+      if (rounds === 0) return toolCalls(["idea_save", SECRET_IDEA]);
+      return rounds === 1 ? toolCalls(["idea_save", { ...GOOD_IDEA, title: "Другое имя" }]) : reply("");
+    };
+    assert.match((await say(tg, 5201, "и ещё одну"))[0], /похожая идея уже есть в банке/);
+
+    callsThen(or, [["idea_save", { title: "Третья", pitch: "Вечерний клуб любителей карт района." }], ["memory_save", { text: "мой пароль 123456" }]], "");
     assert.deepEqual(await say(tg, 5201, "сохрани и запомни"), ["Сделано не всё: это похоже на пароль, ключ или номер карты, такое я не сохраняю."]);
 
     callsThen(or, [["idea_update", { id: "deadbeef", status: "done" }]], "");

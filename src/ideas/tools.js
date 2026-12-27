@@ -4,8 +4,10 @@ const { looksCredential } = require("../companion/secrets");
 const bank = require("./bank");
 const { TECHNIQUES } = require("./catalog");
 const { INGREDIENTS, SHAPE_NAMES, drawSparks, formatSpark, labelOf } = require("./spark");
-const { SPARK_MODES, MAX_CHAOS, modeById, profileFor } = require("./modes");
+const { SPARK_MODES, MAX_CHAOS, modeById, modeFrame, profileFor } = require("./modes");
 const { encodeSpark } = require("./code");
+const { createProfiles, frameForModel } = require("./profile");
+const { PRESENT_DEFINITION, ideasPresent } = require("./present");
 
 // Modes the model may ask for: every mode that uses the model ("local" is the answer without one).
 const MODEL_MODES = SPARK_MODES.filter((mode) => mode.ai).map((mode) => mode.id);
@@ -69,7 +71,7 @@ const IDEA_TOOL_DEFINITIONS = [
         properties: {
           count: { type: "integer", minimum: 1, maximum: 3, description: "How many different sparks (default 1)" },
           shape: { type: "string", enum: SHAPE_NAMES, description: "Which ingredients: minimal (area and twist, the most freedom), classic (area, constraint, twist), audience_twist, audience_constraint, maximal (area, constraint, twist, audience: the most concrete), problem_twist and problem_audience (start from a problem), resourceful and builder (start from what is at hand), cross (two areas and a twist). Omit to let the server choose" },
-          mode: { type: "string", enum: MODEL_MODES, description: "normal (default), quick (one short idea), deep (one idea in depth), crazy (the boldest combinations), business (products and money), tech (programs, bots, sites, AI agents, APIs)" },
+          mode: { type: "string", enum: MODEL_MODES, description: "normal (default), quick (one short idea), deep (one idea in depth), crazy (the boldest combinations), business (products and money), tech (programs, bots, sites, AI agents, APIs), pet (a hobby project for oneself), content (channels, series, texts)" },
           chaos: { type: "integer", minimum: 0, maximum: MAX_CHAOS, description: "How bold the draw is: 0 calm, 1 usual, 2 bold, 3 wild. Omit for the mode's own level" },
           technique: { type: "string", enum: TECHNIQUES.map((technique) => technique.id), description: "Use this technique instead of a random one, when the person asked for a specific one" },
           reroll: { type: "array", items: { type: "string", enum: INGREDIENTS }, maxItems: INGREDIENTS.length, description: "Redraw only these ingredients of the last single spark in this chat and keep the rest; an ingredient it did not have is added. Not combined with count or shape" }
@@ -81,14 +83,15 @@ const IDEA_TOOL_DEFINITIONS = [
     type: "function",
     function: {
       name: "idea_save",
-      description: "Keep an idea in the person's idea bank. Call it only when the person asks to save it or agrees to your offer. Saving a title that is already in the bank updates that idea. Passwords, card numbers and keys are refused. Returns the idea's code.",
+      description: "Keep an idea in the person's idea bank. Call it only when the person asks to save it or agrees to your offer. Saving a title that is already in the bank updates that idea. A lookalike of a saved idea is refused with similar_idea first. Passwords, card numbers and keys are refused. Returns the idea's code.",
       parameters: {
         type: "object",
         properties: {
           title: { type: "string", description: "Short name of the idea, up to 80 characters" },
           pitch: { type: "string", description: "The idea in one to three sentences, up to 600 characters" },
           tags: { type: "array", items: { type: "string" }, maxItems: IDEA_LIMITS.tags, description: "Up to 5 short tags" },
-          next_step: { type: "string", description: "The nearest concrete step, up to 200 characters" }
+          next_step: { type: "string", description: "The nearest concrete step, up to 200 characters" },
+          allow_similar: { type: "boolean", description: "true = save although it resembles a saved idea: the person said so, or you made it from saved ideas on purpose" }
         },
         required: ["title", "pitch"]
       }
@@ -98,7 +101,7 @@ const IDEA_TOOL_DEFINITIONS = [
     type: "function",
     function: {
       name: "idea_list",
-      description: "Look through the person's saved ideas, newest first. With a query, the ideas that contain its words come first. Use it when the person asks what they already have, or before building on or repeating an earlier idea. has_more=true means there is a next page: call again with offset.",
+      description: "Look through the person's saved ideas, newest first. With a query, the ideas that contain its words come first; guessed lists the words that were matched only as typos: say that you show similar ones. Use it when the person asks what they already have, or before building on or repeating an earlier idea. has_more=true means there is a next page: call again with offset.",
       parameters: {
         type: "object",
         properties: {
@@ -182,8 +185,9 @@ function ideaSpark(args, ctx) {
   }
 
   const mode = modeById(modeId);
-  const profile = profileFor(mode, chaos);
-  const options = { count, shape, technique, reroll: reroll ? [...new Set(reroll)] : undefined, pools: profile.pools, weights: profile.weights };
+  const tastes = createProfiles({ store: () => ctx.store });
+  const profile = tastes.tune(ctx.chatId, ctx.userId, profileFor(mode, chaos));
+  const options = { count, shape, technique, reroll: reroll ? [...new Set(reroll)] : undefined, pools: profile.pools, weights: profile.weights, candidates: profile.candidates, favor: profile.favor };
 
   try {
     const drawn = ctx.sparks ? ctx.sparks.draw(ctx.chatId, ctx.rng, options) : drawSparks(ctx.rng, options);
@@ -193,11 +197,13 @@ function ideaSpark(args, ctx) {
     }
 
     const { id, name, how } = drawn.technique;
+    const frame = frameForModel(modeFrame(tastes.get(ctx.chatId, ctx.userId).frame, mode));
 
     return ok({
       sparks: drawn.sparks,
       technique: { id, name, how },
       cards: drawn.sparks.map(formatSpark),
+      ...(frame ? { frame } : {}),
       ...(options.reroll ? { rerolled: options.reroll } : {}),
       ...(modeId !== "normal" ? { mode: modeId, instruction: mode.instruction } : {}),
       ...(drawn.sparks.length === 1 ? { code: sparkCodeOf(drawn.sparks[0], drawn.technique) } : {})
@@ -218,15 +224,12 @@ function sparkCodeOf(spark, technique) {
   }
 }
 
-function cleanTags(tags) {
-  return [...new Set(tags.map((tag) => tag.replace(/^#+/, "").trim().toLowerCase()).filter(Boolean))];
-}
-
 const SAVE_SPEC = {
   title: { type: "string", min: 2, max: IDEA_LIMITS.titleChars, required: true },
   pitch: { type: "string", min: 5, max: IDEA_LIMITS.pitchChars, required: true },
   tags: TAGS_RULE,
-  next_step: { type: "string", min: 2, max: IDEA_LIMITS.nextChars }
+  next_step: { type: "string", min: 2, max: IDEA_LIMITS.nextChars },
+  allow_similar: { type: "bool", default: false }
 };
 
 function ideaSave(args, ctx) {
@@ -236,18 +239,23 @@ function ideaSave(args, ctx) {
     return invalid(parsed);
   }
 
-  const { title, pitch, tags = [], next_step: next = "" } = parsed.value;
+  const { title, pitch, tags = [], next_step: next = "", allow_similar: allowSimilar } = parsed.value;
 
   if (looksCredential([title, pitch, next, ...tags].join(" "))) {
     return fail("looks_like_a_secret", { hint: "Passwords, card numbers and keys are never saved." });
   }
 
-  return ctx.store.change((data) => bank.addIdea(
-    data,
-    bank.scopeKey(ctx.chatId, ctx.userId),
-    { title, pitch, tags: cleanTags(tags), next },
-    ctx.now()
-  ));
+  return ctx.store.change((data) => {
+    const scope = bank.scopeKey(ctx.chatId, ctx.userId);
+    const similar = allowSimilar ? null : bank.findSimilar(data, scope, { title, pitch });
+
+    // The same title still updates that idea (with a version kept); only a lookalike under another name is a question.
+    if (similar && !similar.exact) {
+      return fail("similar_idea", { similar: { id: similar.id, title: similar.title } });
+    }
+
+    return bank.addIdea(data, scope, { title, pitch, tags: bank.cleanTags(tags), next }, ctx.now());
+  });
 }
 
 const LIST_SPEC = {
@@ -322,7 +330,7 @@ function ideaUpdate(args, ctx) {
   }
 
   if (changes.tags) {
-    changes.tags = cleanTags(changes.tags);
+    changes.tags = bank.cleanTags(changes.tags);
   }
 
   if (!remove && looksCredential([changes.title, changes.pitch, changes.next_step, note, ...(changes.tags || [])].filter(Boolean).join(" "))) {
@@ -334,12 +342,15 @@ function ideaUpdate(args, ctx) {
 
 const IDEA_HANDLERS = {
   idea_spark: ideaSpark,
+  ideas_present: ideasPresent,
   idea_save: ideaSave,
   idea_list: ideaList,
   idea_update: ideaUpdate,
   idea_get: ideaGet,
   idea_stats: ideaStats
 };
+
+IDEA_TOOL_DEFINITIONS.push(PRESENT_DEFINITION);
 
 module.exports = {
   IDEA_TOOL_DEFINITIONS,

@@ -25,6 +25,9 @@ const ERROR_HINTS = {
   title_taken: "Another idea already has this title (its id is given). Choose another title or change that idea.",
   too_many_ideas: "Ask the person which ideas to delete or mark as done.",
 
+  too_many_presented: "Show at most max ideas in one reply: keep the best ones.",
+  similar_idea: "Not saved. Ask: develop the similar idea, or save this one too (idea_save again with allow_similar=true)?",
+
   // Dice and games.
   mode_needs_count_1: "Advantage and disadvantage roll one die twice: pass count=1.",
   invalid_game_key: "Use letters, digits, _ and - (up to 40).",

@@ -1,5 +1,6 @@
 const logger = require("../utils/logger");
-const { comparableText, sanitizeInline, searchText, searchTokens } = require("../utils/text");
+const { comparableText, sanitizeInline } = require("../utils/text");
+const { rankByQuery } = require("../utils/search");
 const { parseArgs } = require("./args");
 const R = require("./rules");
 const { SPECS, updateCharacter, getCharacter } = require("./characters");
@@ -139,7 +140,7 @@ const TOOL_DEFINITIONS = [
     type: "function",
     function: {
       name: "memory_search",
-      description: "Look up saved facts about the person talking. An empty query returns the latest facts.",
+      description: "Look up saved facts about the person talking. An empty query returns the latest facts. guessed lists the words of the query matched only as typos.",
       parameters: {
         type: "object",
         properties: { query: { type: "string" } }
@@ -170,7 +171,7 @@ const TOOL_NAMES = TOOL_DEFINITIONS.map((tool) => tool.function.name);
 // Which functions each character gets. "companion" keeps its original set; "ideas" gets its bank and spark functions
 // plus the generic memory and reminders. The list is part of the request, and executeTool refuses anything outside
 // it, so a chat of one character cannot reach the functions of another even if the model invents the call.
-const IDEA_PERSONA_TOOLS = ["idea_spark", "idea_save", "idea_list", "idea_update", "idea_get", "idea_stats", "memory_save", "memory_search", "reminder_create"];
+const IDEA_PERSONA_TOOLS = ["idea_spark", "ideas_present", "idea_save", "idea_list", "idea_update", "idea_get", "idea_stats", "memory_save", "memory_search", "reminder_create"];
 const ALL_DEFINITIONS = [...TOOL_DEFINITIONS, ...IDEA_TOOL_DEFINITIONS];
 
 function toolsFor(persona) {
@@ -188,6 +189,8 @@ function createToolContext({ chatId, userId, name = "", isGroup = false, store =
     name: sanitizeInline(name, 32),
     isGroup: Boolean(isGroup),
     now,
+    // Ideas shown through ideas_present in this reply (src/ideas/present.js).
+    presented: [],
     rng,
     allowed: allowed ? new Set(allowed) : null,
     sparks
@@ -412,7 +415,7 @@ function memorySave(args, ctx) {
   });
 }
 
-// The same tokens and normalization as the idea bank (utils/text.js): stems of longer words, "ё" as "е".
+// The same search as the idea bank (utils/search.js): stems, roots, typos, "ё" as "е".
 function memorySearch(args, ctx) {
   const parsed = parseArgs(args, SEARCH_SPEC);
 
@@ -420,18 +423,11 @@ function memorySearch(args, ctx) {
     return invalid(parsed);
   }
 
-  const tokens = searchTokens(parsed.value.query);
-
   return ctx.store.view((data) => {
-    const list = data.facts[factScope(ctx)] || [];
-    const scored = list.map((fact) => ({
-      fact,
-      score: tokens.filter((token) => searchText(fact.text).includes(token)).length
-    }));
-    const hits = tokens.length ? scored.filter((entry) => entry.score > 0) : scored;
+    const newest = (data.facts[factScope(ctx)] || []).slice().sort((a, b) => b.at - a.at);
+    const { ranked, guessed } = rankByQuery(newest, (fact) => fact.text, parsed.value.query);
 
-    hits.sort((a, b) => b.score - a.score || b.fact.at - a.fact.at);
-    return ok({ facts: hits.slice(0, 10).map((entry) => entry.fact.text), total: list.length });
+    return ok({ facts: (ranked || newest).slice(0, 10).map((fact) => fact.text), total: newest.length, ...(guessed.length ? { guessed } : {}) });
   });
 }
 

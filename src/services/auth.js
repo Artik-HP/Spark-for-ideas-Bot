@@ -157,6 +157,8 @@ function checkContext() {
   const lease = context.getStore();
   if (lease && !auth.valid(lease)) throw Object.assign(new Error("AUTH_REQUIRED"), { code: "AUTH_REQUIRED" });
 }
+// Who the running task works for: the person whose message or button started it; null outside of any session.
+function contextUserId() { return context.getStore()?.userId ?? null; }
 function captureMessage(msg) {
   const userId = msg.from?.is_bot ? CONFIG.BOT_TO_BOT_OWNER_CHAT_ID : msg.from?.id;
   msg[AUTH_LEASE] = auth.capture(userId);
@@ -230,4 +232,4 @@ function registerAuth(bot, onAuthenticated) {
 }
 
 module.exports = { auth, PasswordAuth, hashPassword, HASH_PATTERN, startPayloadOf, passwordGate, captureMessage, messageAuthorized, setLoginHandler, setRevokeHandler,
-  registerAuth, runWithLease, withMessageAuth, checkContext };
+  registerAuth, runWithLease, withMessageAuth, checkContext, contextUserId };

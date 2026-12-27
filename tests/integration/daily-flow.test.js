@@ -20,10 +20,10 @@ function sparkOfCard(text) {
     .map(([, label, value]) => [LABELS[label], value]));
 }
 
-function dailyStore(chatId) {
+function dailyStore(chatId, extra = {}) {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "aibot-daily-")), "store.json");
 
-  fs.writeFileSync(file, JSON.stringify({ ...emptyData(), daily: { [chatId]: { chatId: String(chatId), userId: String(chatId), time: "09:00", timeZone: "", nextAt: Date.now() - 1000, tries: 0, createdAt: 0 } } }));
+  fs.writeFileSync(file, JSON.stringify({ ...emptyData(), ...extra, daily: { [chatId]: { chatId: String(chatId), userId: String(chatId), time: "09:00", timeZone: "", nextAt: Date.now() - 1000, tries: 0, createdAt: 0 } } }));
   return file;
 }
 
@@ -105,5 +105,41 @@ test("«💡 Идеи к этой искре» под старой искрой 
 
     assert.deepEqual(kept, expected, "переброшена искра дня, остальное от неё");
     assert.notEqual(changed, was);
+  });
+});
+
+test("вместе с искрой дня возвращается забытая идея: отложить и отметить готовой — без AI, развить — запросом с этой идеей", async () => {
+  const old = Date.now() - 21 * 24 * 60 * 60 * 1000;
+  const idea = { id: "a1b2c3d4", title: "Кофейня-библиотека", pitch: "Кофе и обмен книгами", tags: [], next: "Обойти соседей", status: "new", createdAt: old, updatedAt: old };
+  const file = dailyStore(5805, { ideas: { "5805:5805": [idea] } });
+  const stored = () => JSON.parse(fs.readFileSync(file, "utf8")).ideas["5805:5805"][0];
+
+  await withApp({ env: { ...IDEAS, COMPANION_FILE: file, COMPANION_REMINDER_TICK_MS: "200" } }, async ({ tg, or }) => {
+    await tg.waitFor(() => tg.texts().some((text) => text.startsWith("☀️ Искра дня")), 8000, "искра дня");
+
+    const call = tg.calls.find((entry) => entry.method === "sendMessage" && String(entry.params.text).startsWith("☀️ Искра дня"));
+    const [, [develop, park, done]] = inlineKeyboard(call.params);
+    const press = async (button) => {
+      const before = tg.texts().length;
+
+      tg.callback({ chatId: 5805, data: button.callback_data, messageId: call.messageId });
+      await tg.waitFor(() => tg.texts().length > before, 8000, button.text);
+      return tg.texts().at(-1);
+    };
+
+    assert.match(call.params.text, /\n🕰 Идея ждёт уже 21 дн\.: «Кофейня-библиотека»\nШаг: Обойти соседей\nОткрыть: \/ideas show a1b2c3d4\n/);
+    assert.deepEqual([develop.text, park.text, done.text], ["🧬 Развить", "💤 Отложить", "✅ Уже сделана"]);
+    await tg.waitFor(() => stored().revisitedAt > old, 4000, "отметка о показе");
+    assert.equal(stored().updatedAt, old, "показ — не правка идеи");
+
+    assert.equal(await press(park), "💤 Отложил: «Кофейня-библиотека». Больше о ней не напомню.");
+    assert.equal(stored().status, "parked");
+    assert.equal(await press(done), "✅ Отметил как готовую: «Кофейня-библиотека». Больше о ней не напомню.");
+    assert.equal(stored().status, "done");
+    assert.equal(or.chatRequests().length, 0);
+
+    or.chat = () => reply("улучшенная идея");
+    assert.equal(await press(develop), "улучшенная идея");
+    assert.match(userTurnOf(or), /Эволюция идеи\.[^]*«Кофейня-библиотека» \(код a1b2c3d4\)/);
   });
 });

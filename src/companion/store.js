@@ -9,12 +9,14 @@ const { writeFileAtomic } = require("../utils/atomicFile");
 // must not take the characters with it. Single process, synchronous writes: a successful tool call is on disk.
 
 const VERSION = 1;
-const MAP_KEYS = ["characters", "retired", "ledger", "games", "facts", "ideas", "daily"];
+const MAP_KEYS = ["characters", "retired", "ledger", "games", "facts", "ideas", "daily", "profiles"];
 
-// `ideas` and `daily` (the daily spark, one entry per person) were added after the first release; a file written
+// `ideas`, `daily` (the daily spark, one entry per person) and `profiles` (frames and taste, src/ideas/profile.js) were added after the first release; a file written
 // without them still opens, because validate() fills missing keys from this object, so no version bump or migration.
+// Working state that may be lost without harm (`sparks`, `usage`: src/companion/deferred.js) is deliberately not listed:
+// its modules check it when they read it, and a damaged section must never send everybody's ideas to quarantine.
 function emptyData() {
-  return { version: VERSION, characters: {}, retired: {}, ledger: {}, games: {}, facts: {}, ideas: {}, daily: {}, reminders: [] };
+  return { version: VERSION, characters: {}, retired: {}, ledger: {}, games: {}, facts: {}, ideas: {}, daily: {}, profiles: {}, reminders: [] };
 }
 
 function isPlainObject(value) {

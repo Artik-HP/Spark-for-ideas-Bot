@@ -1,7 +1,13 @@
 const { SPARK_POOLS, MODE_POOLS } = require("./catalog");
+const { SCORING } = require("./score");
+const { tagsOf } = require("./tags");
+
+// Bold levels mix the wild twists into the twists of a mode that has its own.
+const withWild = (twists, chaos) => (chaos >= 2 ? [...twists, ...MODE_POOLS.wildTwists] : twists);
 
 // Generation modes of the Spark Engine. A mode is plain data: which pools and shape weights the composer uses, how much
-// chaos it starts with, whether the model is called at all, and what the model is asked to do with the spark. The
+// chaos it starts with, whether the model is called at all, and what the model is asked to do with the spark (`format`
+// is the frame format the mode stands for: asked for by name, it wins over the saved one, see modeFrame). The
 // /spark command, its buttons, the model's idea_spark, the website and /modes all read this one table, so a mode
 // behaves the same everywhere.
 
@@ -67,6 +73,7 @@ const SPARK_MODES = [
   },
   {
     id: "business",
+    format: "бизнес",
     emoji: "💼",
     label: "Бизнес-искра",
     aliases: ["бизнес", "business", "стартап", "деньги"],
@@ -75,7 +82,7 @@ const SPARK_MODES = [
     ai: true,
     pools: (chaos) => ({
       domains: MODE_POOLS.businessDomains,
-      twists: chaos >= 2 ? [...MODE_POOLS.businessTwists, ...MODE_POOLS.wildTwists] : MODE_POOLS.businessTwists,
+      twists: withWild(MODE_POOLS.businessTwists, chaos),
       audiences: MODE_POOLS.businessAudiences
     }),
     weights: { classic: 3, audience_twist: 3, minimal: 0, maximal: 2, problem_audience: 3, cross: 0 },
@@ -92,6 +99,43 @@ const SPARK_MODES = [
     pools: () => ({ domains: MODE_POOLS.techDomains, constraints: MODE_POOLS.techConstraints }),
     weights: { audience_constraint: 3, minimal: 0, maximal: 2, problem_twist: 3, cross: 0, builder: 2 },
     instruction: "Придумай три технические идеи (программа, бот, сайт, AI-агент, API или автоматизация). У каждой: что делает; вход и выход; стек одной строкой; MVP в трёх пунктах; главный технический риск."
+  },
+  {
+    id: "pet",
+    format: "пет",
+    emoji: "🐣",
+    label: "Пет-проект",
+    aliases: ["пет", "пет-проект", "петпроект", "pet", "хобби"],
+    description: "проект для себя: по вечерам, в одиночку и с новым навыком",
+    chaos: 1,
+    ai: true,
+    // A hobby has no investors, and what is built here is a program or a gadget: the big scales and the paper-and-garage
+    // resources are left to the other modes.
+    pools: () => ({
+      domains: MODE_POOLS.petDomains,
+      constraints: MODE_POOLS.techConstraints,
+      levels: SPARK_POOLS.levels.filter((level) => !tagsOf(level).has("затраты")),
+      resources: SPARK_POOLS.resources.filter((resource) => !tagsOf(resource).has("руками"))
+    }),
+    weights: { classic: 3, audience_twist: 0, audience_constraint: 1, minimal: 1, maximal: 1, problem_twist: 2, problem_audience: 0, resourceful: 3, cross: 1, builder: 3 },
+    instruction: "Придумай три пет-проекта на одного человека. У каждого: что он делает и чем порадует самого автора; какому навыку научит; версия на один вечер; что сразу вычеркнуть, чтобы не забросить. Заработок и рост не предлагай."
+  },
+  {
+    id: "content",
+    format: "контент",
+    emoji: "🎬",
+    label: "Контент-искра",
+    aliases: ["контент", "content", "блог", "канал"],
+    description: "каналы, рубрики, ролики, подкасты и тексты с темами первых выпусков",
+    chaos: 1,
+    ai: true,
+    pools: (chaos) => ({
+      domains: MODE_POOLS.contentDomains,
+      constraints: MODE_POOLS.contentConstraints,
+      twists: withWild(MODE_POOLS.contentTwists, chaos)
+    }),
+    weights: { classic: 4, audience_twist: 3, audience_constraint: 3, minimal: 1, maximal: 3, problem_twist: 1, problem_audience: 0, resourceful: 0, cross: 2, builder: 0 },
+    instruction: "Придумай три идеи контента (канал, рубрика, ролик, подкаст, рассылка или текст). У каждой: площадка и формат; темы первых трёх выпусков; первая фраза, которая цепляет; как сделать первый выпуск сегодня с телефоном. Охваты и просмотры не обещай."
   },
   {
     id: "local",
@@ -152,7 +196,12 @@ function profileFor(mode, chaos) {
 
   const weights = CHAOS_WEIGHTS[level] || mode.weights ? { ...(CHAOS_WEIGHTS[level] || {}), ...(mode.weights || {}) } : undefined;
 
-  return { chaos: level, pools, weights };
+  return { chaos: level, pools, weights, candidates: SCORING.candidates[level] };
+}
+
+// The person's frame as a mode sees it: "/spark контент" is about content even when the saved format is another one.
+function modeFrame(frame, mode) {
+  return frame.format && mode?.format ? { ...frame, format: mode.format } : frame;
 }
 
 function chaosLabel(level) {
@@ -170,5 +219,6 @@ module.exports = {
   resolveMode,
   clampChaos,
   profileFor,
+  modeFrame,
   chaosLabel
 };

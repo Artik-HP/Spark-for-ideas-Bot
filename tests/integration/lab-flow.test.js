@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const { withApp, launchApp, waitReady } = require("../helpers/app");
 const fixtures = require("../helpers/labFixtures");
-const { callsThen } = require("../helpers/ideasChat");
+const { callsThen, inlineKeyboard } = require("../helpers/ideasChat");
 
 // A card line of any ingredient of the catalog ("Область: …", "Проблема: …", …).
 const INGREDIENT_LINE = new RegExp(`^(${Object.values(require("../../src/ideas/catalog").SPARK_LABELS).join("|")}): `);
@@ -347,5 +347,43 @@ test("lab Telegram: private ownership, foreign bot address, forged callback and 
     await tg.waitFor(() => tg.texts().includes("обычный чат"));
     assert.equal(state(app), null);
     assert.ok(!JSON.parse(tg.sent("setMyCommands")[0].commands).some((entry) => entry.command === "lab"));
+  });
+});
+
+test("дневной лимит ИИ в лаборатории назван своим именем, запрос к провайдеру не уходит", async () => {
+  await withApp({ env: { ...ENV, AI_DAILY_TOKEN_BUDGET: "10" } }, async ({ tg, or, app }) => {
+    or.chat = () => ({ status: 200, body: { choices: [{ message: { role: "assistant", content: "ответ" } }], usage: { total_tokens: 10 } } });
+    tg.message({ chatId: USER, text: "привет" });
+    await tg.waitFor(() => tg.texts().includes("ответ"), 8000, "обычный ответ");
+
+    const asked = or.chatRequests().length;
+
+    await say(tg, app, "/lab");
+    await choose(tg, app, "ideas");
+    tg.message({ chatId: USER, text: "Магазин, JavaScript, выходные" });
+    await tg.waitFor(() => tg.texts().some((text) => text.startsWith("Дневной лимит запросов к ИИ на сегодня исчерпан")), 8000, "объяснение");
+    assert.equal(or.chatRequests().length, asked);
+  });
+});
+
+test("кнопка на экране /frame выходит из лаборатории: следующее сообщение идёт в обычный чат", async () => {
+  await withApp({ env: ENV }, async ({ tg, or, app }) => {
+    or.chat = () => ({ status: 200, body: { choices: [{ message: { role: "assistant", content: "обычный ответ" } }] } });
+    tg.message({ chatId: USER, text: "/frame" });
+
+    const presetOf = (call) => (call.method === "sendMessage" ? inlineKeyboard(call.params)?.flat().find((item) => item.callback_data?.startsWith("act:")) : null);
+    const screen = () => tg.calls.find(presetOf);
+
+    await tg.waitFor(screen, 8000, "экран рамок");
+
+    await say(tg, app, "/lab");
+    await choose(tg, app, "ideas");
+
+    const sent = tg.texts().length;
+
+    tg.callback({ chatId: USER, data: presetOf(screen()).callback_data, messageId: screen().messageId });
+    await tg.waitFor(() => tg.texts().length > sent, 8000, "рамки записаны");
+    tg.message({ chatId: USER, text: "Магазин, JavaScript, выходные" });
+    await tg.waitFor(() => tg.texts().includes("обычный ответ"), 8000, "ответ обычного чата");
   });
 });

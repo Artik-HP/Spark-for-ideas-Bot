@@ -30,11 +30,11 @@ test("/status: прежние строки на месте, затем стро�
   });
 });
 
-test("/status без функций и без лаборатории: строк модулей нет, ответ прежний", async () => {
+test("/status без функций и без лаборатории: из строк модулей — только расход ИИ, он есть всегда", async () => {
   await withApp({ env: { ...IDEAS, COMPANION_TOOLS_ENABLED: "false", AI_LAB_ENABLED: "false" } }, async ({ tg }) => {
     const [status] = await say(tg, 5302, "/status");
 
-    assert.match(status, /\nЛимит аудио: \d+ MB$/);
+    assert.match(status, /\nЛимит аудио: \d+ MB\nИИ сегодня: запросов 0, токенов 0$/);
     assert.doesNotMatch(status, /Банк идей|Напоминаний|Лаборатория/);
   });
 });

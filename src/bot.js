@@ -132,10 +132,12 @@ function registerLifecycle({ commands, lab }) {
   lifecycle.registerModule("chatMemory", require("./services/memory").lifecycleHooks);
   lifecycle.registerModule("sparkHistory", require("./ideas/recent").lifecycleHooks);
   lifecycle.registerModule("wordIdea", require("./ideas/word").lifecycleHooks);
+  lifecycle.registerModule("aiUsage", require("./services/openrouter").lifecycleHooks);
 
   if (CONFIG.COMPANION_TOOLS_ENABLED) {
     lifecycle.registerModule("facts", require("./companion/tools").lifecycleHooks);
     lifecycle.registerModule("ideaBank", require("./handlers/ideas").lifecycleHooks);
+    lifecycle.registerModule("sparkProfile", require("./ideas/profile").lifecycleHooks);
     lifecycle.registerModule("reminders", require("./companion/reminders").lifecycleHooks);
     lifecycle.registerModule("dailySpark", require("./companion/reminders").dailyHooks);
   }
@@ -149,6 +151,22 @@ function registerLifecycle({ commands, lab }) {
   lifecycle.registerModule("actions", require("./handlers/actions").lifecycleHooks);
   // Any logout (/logout, /login, a block through /access) goes through auth.logout(), and it calls this.
   require("./services/auth").setRevokeHandler((userId) => lifecycle.revokeUser(userId));
+}
+
+// Small state that should outlive a restart: the last spark of each chat and today's AI usage. Without the companion
+// store (COMPANION_TOOLS_ENABLED=false) it stays in memory. A failure here must not stop the bot.
+function keepWorkingState() {
+  const store = require("./companion/store").getStore();
+  const writer = require("./companion/deferred").createDeferredWriter({ store });
+
+  try {
+    require("./ideas/recent").sparkHistory.persistTo({ store, writer });
+    require("./services/openrouter").usageMeter.persistTo({ store, writer });
+  } catch (error) {
+    logger.error("Working state was not restored:", error);
+  }
+
+  return writer;
 }
 
 function start() {
@@ -185,6 +203,7 @@ function start() {
   const lab = CONFIG.AI_LAB_ENABLED ? require("./lab/telegram").registerLab(bot) : null;
   commands.initCommands(bot, { lab });
   registerLifecycle({ commands, lab });
+  const workingState = CONFIG.COMPANION_TOOLS_ENABLED ? keepWorkingState() : null;
   const reminders = CONFIG.COMPANION_TOOLS_ENABLED
     ? require("./companion/reminders").startReminderScheduler(bot, { deliverDaily: (entry) => commands.deliverDaily(entry) })
     : null;
@@ -264,6 +283,7 @@ function start() {
       logger.error("Shutdown error:", error);
     }
 
+    workingState?.flush();
     flushMemory();
     process.exit(exitCode);
   }

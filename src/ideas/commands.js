@@ -19,7 +19,7 @@ const IDEA_BUTTONS = {
 const IDEA_COMMANDS = [
   { command: "idea", description: "Придумать идеи по теме", usage: "/idea тема - придумать идеи (без темы - случайная искра)" },
   { command: "spark", description: "Случайная искра для идеи", usage: "/spark [режим] [проще|конкретнее] [хаос=0-3] [тема] - случайная искра: область и одно-три условия, плюс приём; /spark код - открыть искру по коду" },
-  { command: "modes", description: "Режимы искры и хаос", usage: "/modes - режимы искры (быстрая, глубокая, безумная, бизнес, тех, без AI) и уровни хаоса" },
+  { command: "modes", description: "Режимы искры и хаос", usage: "/modes - режимы искры (быстрая, глубокая, безумная, бизнес, тех, пет-проект, контент, без AI) и уровни хаоса" },
   { command: "challenge", description: "Челлендж дня", usage: "/challenge - одна искра на всех сегодня и задание к ней; /challenge твоя идея - оценка ответа" },
   { command: "word", description: "Идея программы по слову", usage: "/word [windows|android] [слово] - идея программы для Windows 10/11 или Android по одному слову (без платформы - выбрать кнопкой)" },
   { command: "brainstorm", description: "Мозговой штурм по теме", usage: "/brainstorm тема - мозговой штурм: два приёма и много идей" },
@@ -40,6 +40,14 @@ const IDEA_COMMANDS = [
       command: "project",
       description: "Идея → план, ТЗ, MVP",
       usage: "/project код [план|тз|mvp|всё] - превратить идею в план, техзадание, MVP-план или всё сразу"
+    }, {
+      command: "frame",
+      description: "Мои рамки: время, бюджет, навыки",
+      usage: "/frame [вечер|выходные|неспешно] [даром|деньги] [windows|android] [бизнес|контент|пет-проект|подарок|учёба] [навыки ...] - рамки, под которые подбираются искры и идеи; /frame - показать, /frame сброс - убрать"
+    }, {
+      command: "taste",
+      description: "Мой вкус: что нравится в искрах",
+      usage: "/taste - что бот понял по кнопкам 👍 и 👎; /taste сброс - забыть"
     }]
     : []),
   { command: "techniques", description: "Приёмы придумывания идей", usage: "/techniques - приёмы, которыми я придумываю идеи" }

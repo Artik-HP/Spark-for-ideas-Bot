@@ -26,7 +26,7 @@ test("каталог: каждая запись — одна короткая с
 });
 
 test("приёмы: уникальные id и названия, имя и описание — одна строка без разметки", () => {
-  assert.equal(TECHNIQUES.length, 12);
+  assert.equal(TECHNIQUES.length, 20);
   assert.equal(new Set(TECHNIQUES.map((technique) => technique.id)).size, TECHNIQUES.length);
   assert.equal(new Set(TECHNIQUES.map((technique) => technique.name)).size, TECHNIQUES.length);
 

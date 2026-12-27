@@ -108,7 +108,7 @@ function sparkPayload(rng, { shape, botUrl = "", mode = "normal", chaos, seed } 
   const chosen = modeById(mode) || modeById("normal");
   const profile = profileFor(chosen, chaos);
   const source = seed ? createSeededRng(`site|${chosen.id}|${profile.chaos}|${shape || ""}|${seed}`) : rng;
-  const drawn = drawSparks(source, { shape, pools: profile.pools, weights: profile.weights });
+  const drawn = drawSparks(source, { shape, pools: profile.pools, weights: profile.weights, candidates: profile.candidates });
 
   if (!drawn.ok) {
     throw new Error(drawn.error);
@@ -128,7 +128,7 @@ function sparkPayload(rng, { shape, botUrl = "", mode = "normal", chaos, seed } 
     mode: chosen.id,
     chaos: profile.chaos,
     ...(seed ? { seed } : {}),
-    sketch: formatLocalIdea(localIdea(spark, drawn.technique, source)),
+    sketch: formatLocalIdea(localIdea(spark, drawn.technique, source, { format: chosen.format })),
     ...(link ? { link } : {})
   };
 }

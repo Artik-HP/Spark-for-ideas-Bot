@@ -4,23 +4,29 @@ const { trySendMessage } = require("../utils/safe");
 const { respond } = require("../companion/engine");
 const { getBotToBotReplyOptions, enqueueChatTask, sendAIResponse } = require("../services/telegram");
 const { withMessageAuth } = require("../services/auth");
+const { AI_LIMIT_MESSAGES } = require("../services/usage");
 const { getPersona } = require("../services/memory");
 const { BANK_ENABLED } = require("../ideas/commands");
-const { actions, clearKeyboard, ideaReplyRows } = require("./actions");
+const { actions, clearKeyboard, ideaReplyRows, presentedRows } = require("./actions");
 const { showTyping, messageAuthorized } = require("./guard");
 
 const AI_ERROR_MESSAGE = "Не получилось получить ответ от ИИ. Попробуй ещё раз чуть позже.";
-const AI_BUDGET_MESSAGE = "Дневной лимит запросов к ИИ на сегодня исчерпан, завтра он обнулится. Без ИИ работают /spark локально, /challenge и банк идей.";
+
+// The text for a failed request: a spent daily limit explains itself, anything else gets the caller's apology.
+function aiFailureMessage(error, apology = AI_ERROR_MESSAGE) {
+  return AI_LIMIT_MESSAGES[error?.code] || apology;
+}
 
 // Buttons under a reply with ideas ("Развей 2", "💾 2", "🔁 Ещё", "📊 Оцени"): only for people, only in the ideas
-// character, only when the reply numbers at least two ideas with 1️⃣ 2️⃣ 3️⃣. A press is answered as if the person had
-// typed the words, through the same pipeline, so the model keeps deciding what "развей 2" means.
-function ideasKeyboard(msg, reply) {
+// character. Ideas handed over as data (ideas_present) always get them; in a plain text the reply must number at least
+// two ideas with 1️⃣ 2️⃣ 3️⃣. A press is answered as if the person had typed the words, through the same pipeline; only
+// "💾" under presented ideas saves without the model.
+function ideasKeyboard(msg, reply, presented) {
   if (msg.from?.is_bot || getPersona(msg.chat.id) !== "ideas") {
     return null;
   }
 
-  const rows = ideaReplyRows(reply, { bankEnabled: BANK_ENABLED });
+  const rows = presented ? presentedRows(presented, { bankEnabled: BANK_ENABLED }) : ideaReplyRows(reply, { bankEnabled: BANK_ENABLED });
 
   return rows ? actions.create({ chatId: msg.chat.id, userId: msg.from?.id ?? msg.chat.id, kind: "ideas", rows }) : null;
 }
@@ -38,13 +44,17 @@ async function replyWithAi(bot, msg, aiText, { fallback } = {}) {
   try {
     if (!messageAuthorized(msg)) return;
     await showTyping(bot, chatId);
+    let presented = null;
     const aiReply = await respond(chatId, aiText, msg.from, {
       type: msg.chat.type,
+      onIdeas: (ideas) => {
+        presented = ideas;
+      },
       // Tool rounds can outlast Telegram's typing indicator (about five seconds), so it is refreshed each round.
       onRound: () => showTyping(bot, chatId)
     });
     if (!messageAuthorized(msg)) return;
-    const keyboard = ideasKeyboard(msg, aiReply);
+    const keyboard = ideasKeyboard(msg, aiReply, presented);
     const sent = await sendAIResponse(chatId, aiReply, {
       sourceMessageId: msg.message_id,
       ...(isBotMessage ? getBotToBotReplyOptions(msg) : {}),
@@ -67,7 +77,7 @@ async function replyWithAi(bot, msg, aiText, { fallback } = {}) {
       logger.error("AI fallback failed:", fallbackError);
     }
 
-    const apology = error?.code === "AI_BUDGET_EXCEEDED" ? AI_BUDGET_MESSAGE : AI_ERROR_MESSAGE;
+    const apology = aiFailureMessage(error);
 
     for (const part of splitMessage(spare ? `${apology}\n\n${spare}` : apology)) {
       await trySendMessage(bot, chatId, part);
@@ -90,7 +100,7 @@ function answerWithAi(bot, msg, aiText, options = {}) {
 
 module.exports = {
   AI_ERROR_MESSAGE,
-  AI_BUDGET_MESSAGE,
+  aiFailureMessage,
   answerWithAi,
   replyWithAi
 };

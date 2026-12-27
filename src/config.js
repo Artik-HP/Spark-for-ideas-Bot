@@ -229,8 +229,10 @@ function buildConfig(env = process.env, warn = logger.warn) {
     OPENROUTER_FALLBACK_MODELS: readModelList(env, "OPENROUTER_FALLBACK_MODELS", warn),
     // Retries of a failed chat request (network, 429, 5xx), with exponential backoff: 800 ms, 1.6 s, 3.2 s…
     OPENROUTER_RETRIES: readNumber(env, "OPENROUTER_RETRIES", 1, warn, { min: 0, max: 4, integer: true }),
-    // Tokens the bot may spend on chat requests per UTC day; 0 = no limit. Counted in process memory (src/services/usage.js).
+    // Tokens the bot may spend on chat requests per UTC day; 0 = no limit. Counted in src/services/usage.js.
     AI_DAILY_TOKEN_BUDGET: readNumber(env, "AI_DAILY_TOKEN_BUDGET", 0, warn, { min: 0, integer: true }),
+    // The same for one person; the owner has no personal limit.
+    AI_DAILY_USER_TOKEN_BUDGET: readNumber(env, "AI_DAILY_USER_TOKEN_BUDGET", 0, warn, { min: 0, integer: true }),
     // Requests per minute from one address to the website's /api/* (0 = no limit).
     SITE_RATE_LIMIT_PER_MIN: readNumber(env, "SITE_RATE_LIMIT_PER_MIN", 60, warn, { min: 0, max: 100000, integer: true }),
     APP_URL: readString(env, "APP_URL", "http://localhost", warn),

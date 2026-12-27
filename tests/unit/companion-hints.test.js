@@ -16,7 +16,7 @@ const call = (ctx, name, args) => executeTool(name, JSON.stringify(args), ctx);
 const NOT_FOR_THE_MODEL = new Set(["empty"]);
 
 test("у каждого отказа функций идей, кубика, игр, памяти и напоминаний есть подсказка модели", () => {
-  const files = ["ideas/tools.js", "ideas/bank.js", "ideas/spark.js", "companion/tools.js", "companion/reminders.js", "companion/engine.js"];
+  const files = ["ideas/tools.js", "ideas/present.js", "ideas/bank.js", "ideas/spark.js", "companion/tools.js", "companion/reminders.js", "companion/engine.js"];
   const codes = new Set();
 
   for (const file of files) {

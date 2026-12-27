@@ -11,11 +11,14 @@ const { getStore } = require("../companion/store");
 const { TECHNIQUES } = require("../ideas/catalog");
 const bank = require("../ideas/bank");
 const { BANK_ENABLED, IDEA_BUTTONS, IDEA_COMMANDS } = require("../ideas/commands");
-const { STATUS_NAMES, bankStatusLine, renderIdeaCard } = require("../ideas/render");
+const { STATUS_NAMES, bankStatusLine, guessedLine, renderIdeaCard } = require("../ideas/render");
 const { sparkHistory } = require("../ideas/recent");
 const { INGREDIENTS, drawSparks, formatSpark, formatTechnique, labelOf, techniqueById } = require("../ideas/spark");
 const { decodeSpark, encodeSpark, looksLikeSparkCode } = require("../ideas/code");
-const { CHAOS_LEVELS, DEFAULT_MODE, IDEA_MODES, SPARK_MODES, chaosLabel, clampChaos, modeById, profileFor, resolveMode } = require("../ideas/modes");
+const { CHAOS_LEVELS, DEFAULT_MODE, IDEA_MODES, SPARK_MODES, chaosLabel, clampChaos, modeById, modeFrame, profileFor, resolveMode } = require("../ideas/modes");
+const { toBankIdea } = require("../ideas/present");
+const { PRESETS, createProfiles, describeFrame, describeTaste, frameForModel, parseFrame } = require("../ideas/profile");
+const { looksCredential } = require("../companion/secrets");
 const { PROJECT_KINDS, formatLocalIdea, localIdea, localProject } = require("../ideas/local");
 const { createSeededRng, dailySeed } = require("../ideas/random");
 const { ASK_PLATFORM, PLATFORMS, askWord, cleanWord, parseWordArgument, wordRequest, wordWaits } = require("../ideas/word");
@@ -158,7 +161,7 @@ function sparkCodeOf(spark, technique) {
 // Buttons under the card: "🔁" redraws one ingredient (not the area: it is the anchor), "➕ Для кого" adds the audience,
 // "🌿 Проще" and "🎯 Конкретнее" draw a spark of two or four ingredients. The code redraws, not the model, so they work
 // with any character. Each button remembers the card's spark and topic.
-function sparkRows(spark, topic, { mode = DEFAULT_MODE.id, chaos } = {}) {
+function sparkRows(spark, topic, { mode = DEFAULT_MODE.id, chaos, profile = BANK_ENABLED } = {}) {
   const card = { spark, topic, ...(mode !== DEFAULT_MODE.id ? { mode } : {}), ...(chaos !== undefined ? { chaos } : {}) };
   const swaps = INGREDIENTS.filter((name) => name !== "domain" && Object.hasOwn(spark, name))
     .map((name) => ({ text: `🔁 ${labelOf(name)}`, data: { ...card, reroll: name } }));
@@ -176,6 +179,18 @@ function sparkRows(spark, topic, { mode = DEFAULT_MODE.id, chaos } = {}) {
   rows.push([{ text: "🌿 Проще", data: { ...card, shape: "minimal" } }, { text: "🎯 Конкретнее", data: { ...card, shape: "maximal" } }]);
   // The same spark again, in depth (one idea with logic, pros, limits), or as a sketch without the model.
   rows.push([{ text: "🧠 Глубже", data: { ...card, view: "deep" } }, { text: "📦 Без AI", data: { ...card, view: "local" } }]);
+
+  // One vote per card: both buttons share the mark.
+  if (profile) {
+    const vote = { done: false };
+
+    rows.push([
+      { text: "👍", data: { ...card, rate: "like", vote } },
+      { text: "👎", data: { ...card, rate: "dislike", vote } },
+      { text: "🧩 Рамки", data: { ...card, view: "frame" } }
+    ]);
+  }
+
   return rows;
 }
 
@@ -238,31 +253,55 @@ const SPARK_CODE_REFUSALS = {
   spark_code_invalid: "Код искры не подошёл: проверь, что он скопирован целиком. Новая искра: /spark."
 };
 
-// The daily spark (/daily): a card without AI; the ideas come only when the person presses the button.
-function renderDailyCard(spark, technique) {
-  return ["☀️ Искра дня", formatSpark(spark), "", formatTechnique(technique), "", "Идеи к ней — по кнопке. Выключить: /daily off."].join("\n");
+// The daily spark (/daily): a card without AI; the ideas come only when the person presses the button. `forgotten` is an
+// idea of the bank to come back to (bank.forgottenFor), or null.
+function renderDailyCard(spark, technique, forgotten = null) {
+  return [
+    "☀️ Искра дня",
+    formatSpark(spark),
+    "",
+    formatTechnique(technique),
+    ...(forgotten ? [
+      "",
+      `🕰 Идея ждёт уже ${forgotten.days} дн.: «${forgotten.title}»`,
+      forgotten.next_step ? `Шаг: ${forgotten.next_step}` : null,
+      `Открыть: /ideas show ${forgotten.id}`
+    ] : []),
+    "",
+    `Идеи к ${forgotten ? "искре" : "ней"} — по кнопке. Выключить: /daily off.`
+  ].filter((line) => line !== null).join("\n");
+}
+
+// What can be done with a forgotten idea right under the daily spark. Everything but "Развить" works without the model.
+const REVISIT_STATUSES = {
+  parked: { button: "💤 Отложить", done: "💤 Отложил" },
+  done: { button: "✅ Уже сделана", done: "✅ Отметил как готовую" }
+};
+
+function revisitRow({ id }) {
+  return [
+    { text: "🧬 Развить", data: { revisit: id } },
+    ...Object.entries(REVISIT_STATUSES).map(([status, { button }]) => ({ text: button, data: { revisit: id, status } }))
+  ];
 }
 
 // The request the model receives after the card was shown: it must not retell the card. The mode says what kind of
 // answer is expected (src/ideas/modes.js); the usual mode keeps the original wording.
-function sparkRequest(topic, spark, technique, mode = DEFAULT_MODE) {
+function sparkRequest(topic, spark, technique, mode = DEFAULT_MODE, frame = null) {
   return [
     mode.id === DEFAULT_MODE.id ? "🎲 Искра для идеи." : `${mode.emoji} ${mode.label}.`,
     topic ? `Тема: ${topic}` : null,
     formatSpark(spark),
     formatTechnique(technique),
+    frame,
     `${mode.instruction || DEFAULT_MODE.instruction} Выпавшее уже показано человеку: не пересказывай его, сразу переходи к идеям.`
   ].filter(Boolean).join("\n");
 }
 
-// The sketch of a spark without the model (src/ideas/local.js). systemRng: a sketch is a fresh draw each time.
-function localSketch(spark, technique, rng = systemRng) {
-  return formatLocalIdea(localIdea(spark, technique, rng));
-}
-
-// What the person gets when the model fails after a card: the usual apology and a sketch to keep thinking with.
-function sketchFallback(spark, technique) {
-  return localSketch(spark, technique);
+// The sketch of a spark without the model (src/ideas/local.js); also what the person gets after the apology when the
+// model fails. systemRng: a sketch is a fresh draw each time.
+function localSketch(spark, technique, { rng = systemRng, frame = {}, mode, topic } = {}) {
+  return formatLocalIdea(localIdea(spark, technique, rng, { frame, topic, format: mode?.format || frame.format }));
 }
 
 // /modes: every mode and chaos level with what it does, so nobody has to read the code to use them.
@@ -297,7 +336,7 @@ function drawChallenge(now = Date.now()) {
   const seed = dailySeed(now, CONFIG.BOT_TIMEZONE || "UTC");
   const rng = createSeededRng(`challenge|${seed}`);
   const profile = profileFor(modeById("normal"), 2);
-  const drawn = drawSparks(rng, { pools: profile.pools, weights: profile.weights });
+  const drawn = drawSparks(rng, { pools: profile.pools, weights: profile.weights, candidates: profile.candidates });
   const task = CHALLENGE_TASKS[rng.int(0, CHALLENGE_TASKS.length - 1)];
 
   return { seed, spark: drawn.sparks[0], technique: drawn.technique, task };
@@ -344,8 +383,8 @@ function ideaBlock(idea) {
   ].filter(Boolean).join("\n");
 }
 
-function projectRequest(idea, kind) {
-  return [`${PROJECT_KINDS[kind].heading}.`, ideaBlock(idea), PROJECT_KINDS[kind].ask, "Никаких выдуманных цифр и фактов: где нужна цифра, напиши, как её узнать."].join("\n");
+function projectRequest(idea, kind, frame = null) {
+  return [`${PROJECT_KINDS[kind].heading}.`, ideaBlock(idea), PROJECT_KINDS[kind].ask, ...(frame ? [frame, "Сроки в задании — для обычного случая: подгони их под рамки."] : []), "Никаких выдуманных цифр и фактов: где нужна цифра, напиши, как её узнать."].join("\n");
 }
 
 // Without the bank functions (another character, or the provider refuses tools) the model cannot save: it is told so
@@ -369,7 +408,7 @@ function combineRequest(first, second, { canSave = true } = {}) {
     ideaBlock(first),
     ideaBlock(second),
     "Скрести эти две идеи в одну новую: что берём из первой, что из второй, название и суть до трёх предложений, первый шаг на 15 минут. Если честно не скрещиваются — так и скажи и предложи ближайшую удачную пару.",
-    canSave ? "Получилось — сохрани результат как новую идею через idea_save с тегом «скрещивание»." : NO_SAVE
+    canSave ? "Получилось — сохрани результат как новую идею через idea_save с тегом «скрещивание» и allow_similar=true." : NO_SAVE
   ].join("\n");
 }
 
@@ -424,6 +463,7 @@ function renderIdeas(result, { query = "", status = null, page = 1, bankTotal = 
 
   return [
     header,
+    guessedLine(result.guessed),
     "",
     items.join("\n\n"),
     result.has_more ? `\nПоказаны ${from}–${from + ideas.length - 1} из ${matched}. Дальше: ${ideasCommand({ status, query }, page + 1)}` : null,
@@ -432,6 +472,39 @@ function renderIdeas(result, { query = "", status = null, page = 1, bankTotal = 
   ].filter((line) => line !== null).join("\n");
 }
 
+function renderFrame(frame) {
+  const parts = describeFrame(frame);
+
+  return [
+    parts.length ? "🧩 Твои рамки: под них подбираются искры и идеи." : "🧩 Рамок пока нет: искры берутся из всего каталога.",
+    ...parts.map((part) => `• ${part}`),
+    "",
+    "Выбери готовые или напиши свои, например: /frame вечер даром android навыки Python, рисую",
+    "Слова: вечер, выходные, неспешно · даром, деньги · windows, android · бизнес, контент, пет-проект, подарок, учёба.",
+    "На челлендж дня, искры по коду и сайт рамки не действуют."
+  ].join("\n");
+}
+
+function renderTaste(taste) {
+  const { more, less, signals } = describeTaste(taste);
+
+  if (!signals) {
+    return "👍 Я пока не знаю твой вкус. Жми 👍 и 👎 под искрами, и я буду чаще бросать похожее на то, что понравилось.";
+  }
+
+  return [
+    `👍 Твой вкус, учтено оценок: ${signals}`,
+    more.length ? `Чаще: ${more.join(", ")}` : null,
+    less.length ? `Реже: ${less.join(", ")}` : null,
+    more.length || less.length ? null : "Явных предпочтений пока не видно: нужно хотя бы две похожие оценки.",
+    "",
+    "Ничего не исчезает совсем, а каждая пятая искра идёт без учёта вкуса, чтобы оставались сюрпризы.",
+    "Забыть вкус: /taste сброс"
+  ].filter((line) => line !== null).join("\n");
+}
+
+const RESET_WORDS = ["сброс", "сбросить", "reset", "clear"];
+
 // `history` is shared with the model's idea_spark, so a spark shown on the card can later be changed in the talk.
 // The platform buttons of "🔤 Идея по слову": a word already typed after /word rides on them.
 function platformRows(word = "") {
@@ -439,6 +512,189 @@ function platformRows(word = "") {
 }
 
 function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, history = sparkHistory, waits = wordWaits }) {
+  const tastes = createProfiles({ store });
+
+  // The person's frame; empty when there is none or it cannot be read: the answer comes without it.
+  function frameOf(msg) {
+    if (!BANK_ENABLED) return {};
+
+    try {
+      return tastes.get(msg.chat.id, msg.from?.id ?? msg.chat.id).frame;
+    } catch (error) {
+      logger.error("Spark profile failed:", error);
+      return {};
+    }
+  }
+
+  // The same as a line for the model, or null.
+  const frameLine = (msg, mode) => frameForModel(modeFrame(frameOf(msg), mode));
+
+  // A vote is a side effect of a press: when it cannot be written down, the press itself still works.
+  function learn(query, kind, spark, ingredient) {
+    if (!BANK_ENABLED || !spark) return false;
+
+    try {
+      return tastes.signal(query.message.chat.id, query.from.id, kind, spark, ingredient).ok;
+    } catch (error) {
+      logger.error("Spark profile failed:", error);
+      return false;
+    }
+  }
+
+  async function sendButtons(chatId, userId, kind, text, rows) {
+    const buttons = actions.create({ chatId, userId, kind, rows });
+    const sent = await trySendMessage(bot, chatId, text, { reply_markup: buttons.markup });
+
+    if (sent) {
+      buttons.attach(sent.message_id);
+      clearKeyboard(bot, chatId, buttons.previousMessageId);
+    }
+  }
+
+  function showFrame(chatId, userId) {
+    const { frame } = tastes.get(chatId, userId);
+    const presets = Object.entries(PRESETS).map(([preset, { label }]) => ({ text: label, data: { preset } }));
+
+    return sendButtons(chatId, userId, "profile", renderFrame(frame), [
+      presets.slice(0, 2),
+      presets.slice(2),
+      ...(Object.keys(frame).length ? [[{ text: "Убрать рамки", data: { clear: "frame" } }]] : [])
+    ]);
+  }
+
+  function showTaste(chatId, userId) {
+    const { taste } = tastes.get(chatId, userId);
+
+    return taste.signals
+      ? sendButtons(chatId, userId, "profile", renderTaste(taste), [[{ text: "Забыть вкус", data: { clear: "taste" } }]])
+      : send(chatId, renderTaste(taste));
+  }
+
+  // "💾 2" under presented ideas: straight into the bank, no model. A lookalike of a saved idea is a question first;
+  // `force` is the answer "save it anyway".
+  async function saveShown(query, shown, { force = false } = {}) {
+    const chatId = query.message.chat.id;
+    const userId = query.from.id;
+    const idea = toBankIdea(shown);
+
+    if (!idea) {
+      return send(chatId, "Похоже на пароль или ключ: такое я не сохраняю.");
+    }
+
+    try {
+      const scope = bank.scopeKey(chatId, userId);
+      const result = store().change((data) => {
+        const similar = force ? null : bank.findSimilar(data, scope, idea);
+
+        return similar ? { ok: false, error: "similar_idea", similar } : bank.addIdea(data, scope, idea, Date.now());
+      });
+
+      if (result.ok) {
+        learn(query, "save", history.recent(chatId).last);
+        return await send(chatId, `💾 ${result.updated ? "Обновил в банке" : "В банке"}: «${idea.title}», код ${result.id}.\nОткрыть: /ideas show ${result.id}, улучшить: /evolve ${result.id}`);
+      }
+
+      if (result.error !== "similar_idea") {
+        return await send(chatId, result.error === "too_many_ideas"
+          ? "В банке уже максимум идей. Удали ненужные: /ideas del код."
+          : "Не получилось сохранить: хранилище заполнено.");
+      }
+
+      const { id, title, exact } = result.similar;
+
+      if (exact && bank.getFor(store(), chatId, userId, id)?.pitch === idea.pitch) {
+        return await send(chatId, `Эта идея уже в банке: /ideas show ${id}`);
+      }
+
+      return await sendButtons(chatId, userId, "similar", exact
+        ? `У тебя уже есть идея с таким названием: ${id} «${title}». Развить её или обновить этой? Прежняя версия останется в истории.`
+        : `Похоже на твою идею ${id} «${title}». Развить её или сохранить новую отдельно?`, [[
+        { text: "🧬 Развить её", data: { evolve: id } },
+        { text: exact ? "Обновить этой" : "💾 Сохранить отдельно", data: { save: shown } }
+      ]]);
+    } catch (error) {
+      logger.error("Idea bank command error:", error);
+      return send(chatId, "Банк идей сейчас недоступен. Попробуй позже.");
+    }
+  }
+
+  // The idea to come back to with the daily spark, or null: without a bank, or when it cannot be read, the spark comes
+  // alone.
+  function forgottenOf(chatId, userId) {
+    if (!BANK_ENABLED) return null;
+
+    try {
+      return bank.forgottenFor(store(), chatId, userId);
+    } catch (error) {
+      logger.error("Idea bank command error:", error);
+      return null;
+    }
+  }
+
+  async function closeForgotten(msg, id, status) {
+    const chatId = msg.chat.id;
+
+    try {
+      const result = bank.setStatusFor(store(), chatId, msg.from?.id ?? chatId, id, status);
+
+      return await send(chatId, result.ok
+        ? `${REVISIT_STATUSES[status].done}: «${result.idea.title}». Больше о ней не напомню.`
+        : "Идеи с таким кодом нет.");
+    } catch (error) {
+      logger.error("Idea bank command error:", error);
+      return send(chatId, "Банк идей сейчас недоступен. Попробуй позже.");
+    }
+  }
+
+  // Work of a press that needs no model, in the chat's queue and under the presser's session.
+  function pressTask(query, work) {
+    const msg = callbackMessage(query);
+
+    return enqueueChatTask(msg.chat.id, () => withMessageAuth(msg, () => {
+      if (messageAuthorized(msg)) return work(msg);
+    }));
+  }
+
+  // /frame and /taste, and the buttons under them.
+  async function profileCommand(kind, msg, argument) {
+    const chatId = msg.chat.id;
+    const userId = msg.from?.id ?? chatId;
+    const reset = RESET_WORDS.includes(argument.trim().toLowerCase());
+
+    try {
+      if (kind === "taste") {
+        if (!reset) return await showTaste(chatId, userId);
+
+        tastes.resetTaste(chatId, userId);
+        return await send(chatId, "Вкус забыт: искры снова берутся поровну.");
+      }
+
+      if (reset) {
+        tastes.clearFrame(chatId, userId);
+        return await send(chatId, "Рамки убраны.");
+      }
+
+      if (!argument.trim()) return await showFrame(chatId, userId);
+
+      const { frame, unknown } = parseFrame(argument);
+
+      if (unknown.length || !Object.keys(frame).length) {
+        return await send(chatId, "Не понял рамки. Слова: вечер, выходные, неспешно · даром, деньги · windows, android · бизнес, контент, пет-проект, подарок, учёба. Навыки — в конце: /frame вечер навыки Python, рисую");
+      }
+
+      if (frame.skills && looksCredential(frame.skills)) {
+        return await send(chatId, "Похоже на пароль или ключ: такое я не сохраняю.");
+      }
+
+      const saved = tastes.setFrame(chatId, userId, frame);
+
+      return saved.ok ? await showFrame(chatId, userId) : await send(chatId, "Не получилось сохранить рамки: место закончилось.");
+    } catch (error) {
+      logger.error("Spark profile command error:", error);
+      return send(chatId, "Рамки и вкус сейчас недоступны. Попробуй позже.");
+    }
+  }
+
   // Long texts are cut into Telegram-sized messages; the keyboard rides on the last one.
   async function send(chatId, text) {
     const parts = splitMessage(text);
@@ -459,6 +715,7 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
     const chatId = msg.chat.id;
     const mode = modeById(modeId) || DEFAULT_MODE;
     const profile = profileFor(mode, chaos);
+    const userId = msg.from?.id ?? chatId;
     let request = null;
     let fallback = null;
 
@@ -473,7 +730,9 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
           history.record(chatId, [fixed.spark], fixed.technique);
           drawn = { ok: true, sparks: [fixed.spark], technique: fixed.technique };
         } else {
-          drawn = history.draw(chatId, rng, { ...options, pools: profile.pools, weights: profile.weights });
+          const { pools, weights, candidates, favor } = BANK_ENABLED ? tastes.tune(chatId, userId, profile) : profile;
+
+          drawn = history.draw(chatId, rng, { ...options, pools, weights, candidates, favor });
         }
       } catch (error) {
         logger.error("Spark failed:", error);
@@ -486,7 +745,7 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
 
       const [first] = drawn.sparks;
       const rows = sparkRows(first, topic, { mode: mode.id, chaos: chaos === undefined ? undefined : profile.chaos });
-      const keyboard = actions.create({ chatId, userId: msg.from?.id ?? chatId, kind: "spark", rows });
+      const keyboard = actions.create({ chatId, userId, kind: "spark", rows });
       const card = renderSparkCard(first, drawn.technique, { rerollHint: ideaToolsReady(chatId), mode, chaos: profile.chaos, code: sparkCodeOf(first, drawn.technique) });
       const sent = await trySendMessage(bot, chatId, card, { reply_markup: keyboard.markup });
 
@@ -497,12 +756,12 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
 
       // "Искра без AI": the sketch comes from the local algorithm, and the model is not asked at all.
       if (!mode.ai) {
-        await send(chatId, localSketch(first, drawn.technique, rng));
+        await send(chatId, localSketch(first, drawn.technique, { rng, frame: frameOf(msg), mode, topic }));
         return;
       }
 
-      request = sparkRequest(topic, first, drawn.technique, mode);
-      fallback = () => sketchFallback(first, drawn.technique);
+      request = sparkRequest(topic, first, drawn.technique, mode, frameLine(msg, mode));
+      fallback = () => localSketch(first, drawn.technique, { frame: frameOf(msg), mode, topic });
     }));
     const ideas = answerWithAi(bot, msg, () => request, { fallback: () => fallback?.() });
 
@@ -578,8 +837,8 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
       ask(() => {
         const fresh = read(code);
 
-        return fresh ? projectRequest(fresh, projectKind) : null;
-      }, () => localProject(read(code) || idea, projectKind));
+        return fresh ? projectRequest(fresh, projectKind, frameLine(msg)) : null;
+      }, () => localProject(read(code) || idea, projectKind, frameOf(msg)));
     }
   }
 
@@ -716,7 +975,7 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
       case "word":
         return word(msg, argument);
       case "idea":
-        return argument ? answerWithAi(bot, msg, `Придумай идеи по теме: ${argument}`) : spark(msg, "");
+        return argument ? answerWithAi(bot, msg, [`Придумай идеи по теме: ${argument}`, frameLine(msg)].filter(Boolean).join("\n")) : spark(msg, "");
       case "spark": {
         const { code, shape, mode, chaos, topic } = parseSparkArgument(argument);
 
@@ -736,7 +995,12 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
           if (messageAuthorized(msg)) return workOnIdeas(kind, msg, argument);
         }));
       case "brainstorm":
-        return argument ? answerWithAi(bot, msg, `Устрой мозговой штурм по теме: ${argument}`) : send(msg.chat.id, BRAINSTORM_HINT);
+        return argument ? answerWithAi(bot, msg, [`Устрой мозговой штурм по теме: ${argument}`, frameLine(msg)].filter(Boolean).join("\n")) : send(msg.chat.id, BRAINSTORM_HINT);
+      case "frame":
+      case "taste":
+        return enqueueChatTask(msg.chat.id, () => withMessageAuth(msg, () => {
+          if (messageAuthorized(msg)) return profileCommand(kind, msg, argument);
+        }));
       case "techniques":
         return send(msg.chat.id, renderTechniques());
       case "ideas":
@@ -801,24 +1065,44 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
     // Called by the reminder scheduler at the time of /daily. Throws when the card could not be sent, so that the
     // scheduler tries again. The spark becomes the chat's last one, so "поменяй поворот" works on it too.
     async deliverDaily({ chatId, userId }) {
-      const drawn = history.draw(chatId, rng);
+      const drawing = profileFor(DEFAULT_MODE);
+      const { pools, weights, candidates, favor } = BANK_ENABLED ? tastes.tune(chatId, userId, drawing) : drawing;
+      const drawn = history.draw(chatId, rng, { pools, weights, candidates, favor });
 
       if (!drawn.ok) {
         throw new Error(drawn.error);
       }
 
       const [first] = drawn.sparks;
-      const keyboard = actions.create({ chatId, userId, kind: "daily", anySession: true,
-        rows: [[{ text: "💡 Идеи к этой искре", data: { spark: first, technique: drawn.technique.id } }]] });
-      const sent = await bot.sendMessage(chatId, renderDailyCard(first, drawn.technique), { reply_markup: keyboard.markup });
+      const forgotten = forgottenOf(chatId, userId);
+      const keyboard = actions.create({ chatId, userId, kind: "daily", anySession: true, rows: [
+        [{ text: "💡 Идеи к этой искре", data: { spark: first, technique: drawn.technique.id } }],
+        ...(forgotten ? [revisitRow(forgotten)] : [])
+      ] });
+      const sent = await bot.sendMessage(chatId, renderDailyCard(first, drawn.technique, forgotten), { reply_markup: keyboard.markup });
 
       keyboard.attach(sent.message_id);
       clearKeyboard(bot, chatId, keyboard.previousMessageId);
+
+      // Only after the card has arrived; a failure here must not send the whole card again.
+      if (forgotten) {
+        try {
+          bank.markRevisitedFor(store(), chatId, userId, forgotten.id);
+        } catch (error) {
+          logger.error("Idea bank command error:", error);
+        }
+      }
     },
     // The pressed spark becomes the chat's last one again inside the chat task, right before the model is asked, like a
     // spark code: a spark drawn after it (or the history expiring before the 24-hour button) must not be what
     // "поменяй поворот" changes then.
     dailyButton(query, entry) {
+      if (entry.data.revisit) {
+        const { revisit: id, status } = entry.data;
+
+        return { run: () => pressTask(query, (msg) => (status ? closeForgotten(msg, id, status) : workOnIdeas("evolve", msg, id))) };
+      }
+
       const technique = techniqueById(entry.data.technique);
 
       if (!technique) {
@@ -831,14 +1115,57 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
       return { run: () => answerWithAi(bot, msg, () => {
         if (!messageAuthorized(msg)) return null;
         history.record(msg.chat.id, [pressed], technique);
-        return sparkRequest("", pressed, technique);
+        return sparkRequest("", pressed, technique, DEFAULT_MODE, frameLine(msg));
       }) };
+    },
+    // A press under a reply with ideas is the words a person would type. Saving or growing an idea also says that the
+    // spark behind it was a good one, when the chat still has one.
+    ideasButton(query, entry) {
+      const { text, save } = entry.data;
+
+      if (save) return { run: () => pressTask(query, () => saveShown(query, save)) };
+
+      const kind = text.startsWith("сохрани") ? "save" : text.startsWith("развей") ? "develop" : null;
+
+      return { run: () => {
+        if (kind) learn(query, kind, history.recent(query.message.chat.id).last);
+        return answerWithAi(bot, callbackMessage(query), text);
+      } };
+    },
+    // The answer to "похоже на твою идею": develop the saved one or keep the new one too.
+    similarButton(query, entry) {
+      const { evolve, save } = entry.data;
+
+      return { run: () => pressTask(query, (msg) => (evolve ? workOnIdeas("evolve", msg, evolve) : saveShown(query, save, { force: true }))) };
+    },
+    // The buttons under /frame and /taste.
+    profileButton(query, entry) {
+      const { preset, clear } = entry.data;
+      const run = (kind, argument) => ({ run: () => pressTask(query, (msg) => profileCommand(kind, msg, argument)) });
+
+      if (clear) return run(clear, RESET_WORDS[0]);
+
+      return PRESETS[preset] ? run("frame", Object.values(PRESETS[preset].frame).join(" ")) : { refuse: "Кнопка устарела" };
     },
     // A press under a spark card (src/handlers/actions.js). Only the spark that is still the chat's last one can be
     // changed: an older card would redraw something the person is no longer looking at.
     sparkButton(query, entry) {
-      const { spark: shown, topic = "", reroll, shape, mode, chaos, view } = entry.data;
+      const { spark: shown, topic = "", reroll, shape, mode, chaos, view, rate, vote } = entry.data;
       const chatId = query.message.chat.id;
+
+      // A vote is about the card itself, so it counts even when another spark came after it.
+      if (rate) {
+        if (vote.done) return { refuse: "Эта искра уже оценена" };
+        if (!learn(query, rate, shown)) return { refuse: "Не получилось запомнить" };
+
+        vote.done = true;
+        return { refuse: rate === "like" ? "👍 Учту: похожего будет больше" : "👎 Учту: похожего будет меньше" };
+      }
+
+      if (view === "frame") {
+        return { run: () => pressTask(query, (msg) => profileCommand("frame", msg, "")) };
+      }
+
       const recent = history.recent(chatId);
 
       if (!sameSpark(recent.last, shown)) {
@@ -853,13 +1180,17 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
 
         if (view === "local") {
           return { run: () => enqueueChatTask(chatId, () => withMessageAuth(msg, async () => {
-            if (messageAuthorized(msg)) await send(chatId, localSketch(shown, technique));
+            if (messageAuthorized(msg)) await send(chatId, localSketch(shown, technique, { frame: frameOf(msg), mode: modeById(mode), topic }));
           })) };
         }
 
-        return { run: () => answerWithAi(bot, msg, () => (messageAuthorized(msg) ? sparkRequest(topic, shown, technique, modeById("deep")) : null), {
-          fallback: () => sketchFallback(shown, technique)
+        return { run: () => answerWithAi(bot, msg, () => (messageAuthorized(msg) ? sparkRequest(topic, shown, technique, modeById("deep"), frameLine(msg, modeById(mode))) : null), {
+          fallback: () => localSketch(shown, technique, { frame: frameOf(msg), mode: modeById(mode), topic })
         }) };
+      }
+
+      if (reroll && Object.hasOwn(shown, reroll)) {
+        learn(query, "reroll", shown, reroll);
       }
 
       return { run: () => spark(msg, topic, reroll ? { reroll: [reroll], expectLast: shown, mode, chaos } : { shape, expectLast: shown, mode, chaos }) };

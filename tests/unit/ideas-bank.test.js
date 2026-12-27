@@ -21,7 +21,7 @@ test("наборы функций: банк, искры, память и нап�
   const ideas = toolsFor("ideas");
   const companion = toolsFor("companion");
 
-  assert.deepEqual(ideas.names, ["idea_spark", "idea_save", "idea_list", "idea_update", "idea_get", "idea_stats", "memory_save", "memory_search", "reminder_create"]);
+  assert.deepEqual(ideas.names, ["idea_spark", "ideas_present", "idea_save", "idea_list", "idea_update", "idea_get", "idea_stats", "memory_save", "memory_search", "reminder_create"]);
   assert.deepEqual(ideas.names, IDEA_PERSONA_TOOLS);
   assert.deepEqual(ideas.definitions.map((tool) => tool.function.name), ideas.names);
   assert.deepEqual(companion.names, TOOL_NAMES);
@@ -182,7 +182,7 @@ test("idea_list: новые сверху; запрос ищет по слова�
   world.clock.now += 1000;
   call(ctx, "idea_save", idea("Будильник-вопрос"));
   world.clock.now += 1000;
-  call(ctx, "idea_save", idea("Книжный клуб в кофейне"));
+  call(ctx, "idea_save", idea("Книжный клуб в кофейне", { allow_similar: true }));
 
   const all = call(ctx, "idea_list", {});
 
@@ -217,13 +217,49 @@ test("idea_list: «ё» и «е» в поиске одно и то же — в �
   call(ctx, "idea_save", { title: "Зимний рынок", pitch: "Продаём живые ёлки и горячий чай.", tags: ["ёлка"] });
   call(ctx, "idea_save", { title: "Обмен вещами", pitch: "Соседи меняются вещами раз в неделю.", tags: ["еженедельно"] });
 
-  assert.deepEqual(found("елочная"), ["Ёлочная ярмарка во дворе"], "«е» находит «ё» в названии");
+  assert.deepEqual(found("елочная"), ["Ёлочная ярмарка во дворе", "Зимний рынок"], "«е» находит «ё» в названии; ниже — другая форма слова");
   assert.deepEqual(found("ЕЩЁ"), ["Еще одна лавка у метро"], "«ё» находит «е» в названии");
-  assert.deepEqual(found("елки"), ["Зимний рынок"], "«е» находит «ё» в сути");
+  assert.deepEqual(found("елки"), ["Зимний рынок", "Ёлочная ярмарка во дворе"], "«е» находит «ё» в сути");
   assert.deepEqual(found("продаем"), ["Зимний рынок"], "и в начале слова");
-  assert.deepEqual(found("елка"), ["Зимний рынок"], "«е» находит «ё» в теге");
+  assert.deepEqual(found("елка"), ["Зимний рынок", "Ёлочная ярмарка во дворе"], "«е» находит «ё» в теге");
   assert.deepEqual(found("ёженедельно"), ["Обмен вещами"], "«ё» находит «е» в теге");
   assert.deepEqual(found("ярмарка"), ["Ёлочная ярмарка во дворе"], "прежний поиск не изменился");
+  assert.equal(call(ctx, "idea_list", { query: "ярмарка" }).guessed, undefined);
+
+  const typo = call(ctx, "idea_list", { query: "ярморка" });
+
+  assert.deepEqual([titles(typo), typo.guessed], [["Ёлочная ярмарка во дворе"], ["ярморка"]], "опечатка: найдено похожее, и модель об этом знает");
+});
+
+test("забытая идея: две недели без движения, самая давняя, не чаще раза в три дня и не с напоминанием", () => {
+  const world = createWorld();
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = Date.UTC(2026, 11, 20);
+  const make = (id, days, extra = {}) => ({ id, title: `Идея ${id}`, pitch: "суть идеи", tags: [], next: "", status: "new", createdAt: 0, updatedAt: now - days * DAY, ...extra });
+  const put = (list, reminders = []) => world.store.change((data) => { data.ideas = { "1:1": list }; data.reminders = reminders; });
+  const pick = (at = now) => bank.forgottenFor(world.store, "1", "1", at)?.id ?? null;
+
+  assert.equal(pick(), null, "пустой банк");
+  put([make("aaaaaaa1", 13), make("aaaaaaa2", 30, { status: "parked" }), make("aaaaaaa3", 30, { status: "done" })]);
+  assert.equal(pick(), null, "свежие, отложенные и готовые не трогаем");
+  assert.equal(pick(now + DAY), "aaaaaaa1", "ровно две недели");
+
+  put([make("aaaaaaa1", 20), make("aaaaaaa2", 40, { status: "exploring" }), make("aaaaaaa3", 90)], [{ id: "r", chatId: "1", userId: "1", ideaId: "aaaaaaa3", dueAt: now + DAY }]);
+  assert.equal(pick(), "aaaaaaa2", "у самой давней уже есть напоминание");
+  assert.equal(bank.forgottenFor(world.store, "1", "1", now).days, 40);
+  assert.equal(bank.forgottenFor(world.store, "1", "2", now), null, "чужие идеи не видны");
+
+  const before = bank.listFor(world.store, "1", "1");
+
+  assert.equal(bank.markRevisitedFor(world.store, "1", "1", "aaaaaaa2", now).ok, true);
+  assert.deepEqual(bank.listFor(world.store, "1", "1"), before, "дата и порядок идей не изменились");
+  assert.equal(pick(now + 2 * DAY), null, "три дня тишины");
+  assert.equal(pick(now + 3 * DAY), "aaaaaaa1", "затем следующая");
+  assert.equal(bank.markRevisitedFor(world.store, "1", "1", "ffffffff", now).error, "not_found");
+
+  bank.setStatusFor(world.store, "1", "1", "aaaaaaa1", "parked", now);
+  assert.equal(pick(now + 13 * DAY), null);
+  assert.equal(pick(now + 14 * DAY), "aaaaaaa2", "та же идея — снова через две недели");
 });
 
 test("idea_update: статус, правка, очистка тегов, удаление; код без учёта регистра; чужой код не находится", () => {

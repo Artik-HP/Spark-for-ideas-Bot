@@ -12,6 +12,7 @@ const REASONS = {
   storage_full: "хранилище заполнено, ничего не сохранено.",
   store_full: "хранилище заполнено, ничего не сохранено.",
   too_many_ideas: "в банке уже максимум идей, сначала удали ненужные (/ideas del код).",
+  similar_idea: "похожая идея уже есть в банке. Посмотри /ideas и скажи, развить её или сохранить новую отдельно.",
   too_many_reminders: "напоминаний уже максимум, лишние можно отменить в /reminders.",
   too_many_reminders_in_chat: "в этом чате уже максимум напоминаний, лишние можно отменить в /reminders."
 };
@@ -21,10 +22,11 @@ const IDEA_READ_REASONS = {
   not_found: "идея с таким кодом не найдена. Проверь код в /ideas."
 };
 
-// A refusal stands unless a later call of the same function succeeded: the model fixed its arguments and tried again.
+// A refusal stands unless the same function was called again later: the model fixed its arguments, and only the latest
+// answer, a success or another refusal, says how things are now.
 function unresolvedFailures(outcomes) {
   return outcomes.filter((outcome, index) => !outcome.ok &&
-    !outcomes.slice(index + 1).some((later) => later.ok && later.name === outcome.name));
+    !outcomes.slice(index + 1).some((later) => later.name === outcome.name));
 }
 
 // `outcomes` is [{ name, ok, error, result }] in the order the calls ran.
@@ -50,5 +52,6 @@ function fallbackReply(outcomes = []) {
 
 module.exports = {
   DONE,
-  fallbackReply
+  fallbackReply,
+  unresolvedFailures
 };

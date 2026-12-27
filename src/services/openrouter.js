@@ -1,8 +1,9 @@
 const crypto = require("crypto");
 const axios = require("axios");
 const CONFIG = require("../config");
-const { createUsageMeter } = require("./usage");
-const { checkContext } = require("./auth");
+const { createUsageMeter, usageHooks } = require("./usage");
+const { checkContext, contextUserId } = require("./auth");
+const { isOwner } = require("./access");
 const logger = require("../utils/logger");
 const { ApiError, describeError, isTransientError, toSafeError } = require("../utils/errors");
 const { cutSafely, sanitizeInline, trimLineEnds } = require("../utils/text");
@@ -27,8 +28,15 @@ const MAX_BACKOFF_MS = 8000;
 const BACKOFF_JITTER_MS = 250;
 const REQUEST_TIMEOUT_MS = 60000;
 
-// Tokens spent on chat requests today and the optional daily budget (AI_DAILY_TOKEN_BUDGET): src/services/usage.js.
-const usageMeter = createUsageMeter({ budget: () => CONFIG.AI_DAILY_TOKEN_BUDGET });
+// Tokens spent on chat requests today and the optional daily limits (AI_DAILY_TOKEN_BUDGET for the bot,
+// AI_DAILY_USER_TOKEN_BUDGET for a person): src/services/usage.js. The person is the one whose session the request runs
+// in, so every path is counted (talk, voice, photos, the lab) without passing an id through the calls.
+const usageMeter = createUsageMeter({
+  budget: () => CONFIG.AI_DAILY_TOKEN_BUDGET,
+  personBudget: () => CONFIG.AI_DAILY_USER_TOKEN_BUDGET,
+  person: contextUserId,
+  exempt: isOwner
+});
 
 function buildHeaders() {
   return {
@@ -614,6 +622,7 @@ async function draftAccountReply(chatId, text, senderProfile = {}, options = {})
 
 module.exports = {
   usageMeter,
+  lifecycleHooks: usageHooks(usageMeter, { isOwner }),
   getRetryDelayMs,
   withFallbackModels,
   requestLabCompletion,

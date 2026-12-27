@@ -26,6 +26,11 @@ function renderIdeaCard(idea, { reminder, timeZone, pitchLimit = Infinity } = {}
   ].filter(Boolean).join("\n");
 }
 
+// "Точно «кофиня» не нашлось" above a list found by guessing a typo; null when nothing was guessed.
+function guessedLine(guessed = []) {
+  return guessed.length ? `Точно не нашлось: ${guessed.map((word) => `«${word}»`).join(", ")}. Показываю похожее.` : null;
+}
+
 function renderIdeaReadResult(name, result) {
   switch (name) {
     case "idea_get":
@@ -35,6 +40,7 @@ function renderIdeaReadResult(name, result) {
     case "idea_list":
       return [
         `Найдено идей: ${result.matched}.`,
+        guessedLine(result.guessed),
         ...result.ideas.map(ideaHeading),
         result.ideas.length ? "Открыть полную карточку: /ideas show код." : null,
         result.has_more ? "Посмотреть остальные идеи: /ideas." : null
@@ -44,4 +50,4 @@ function renderIdeaReadResult(name, result) {
   }
 }
 
-module.exports = { STATUS_NAMES, bankStatusLine, renderIdeaCard, renderIdeaReadResult };
+module.exports = { STATUS_NAMES, bankStatusLine, guessedLine, renderIdeaCard, renderIdeaReadResult };
