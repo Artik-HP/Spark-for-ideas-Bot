@@ -7,6 +7,9 @@ const ACCOUNT_ASSISTANT_MODES = ["approval", "auto", "dry-run"];
 const COMPANION_PERSONAS = ["ideas", "companion", "classic"];
 const BOT_TOKEN_PATTERN = /^\d{5,}:[\w-]{20,}$/;
 const CHAT_ID_PATTERN = /^-?\d+$/;
+// Models that used to be the default of OPENROUTER_AUDIO_MODEL and no longer do the job: a text-only one and one that
+// OpenRouter has withdrawn (404). An old .env that still names them gets the current default.
+const RETIRED_AUDIO_MODELS = new Set(["thedrummer/cydonia-24b-v4.1", "google/gemini-2.5-flash"]);
 const BYTES_PATTERN = /^(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)?$/i;
 const BYTES_UNITS = { b: 1, kb: 1024, mb: 1024 ** 2, gb: 1024 ** 3 };
 const PLACEHOLDER_PATTERN =
@@ -208,10 +211,10 @@ function buildConfig(env = process.env, warn = logger.warn) {
     generic: readChatId(env, ["BOT_OWNER_CHAT_ID"], warn),
     legacy: readChatId(env, ["OWNER_CHAT_ID"], warn)
   };
-  const defaultAudioModel = "google/gemini-2.5-flash";
+  const defaultAudioModel = "google/gemini-3.5-flash-lite";
   let audioModel = readString(env, "OPENROUTER_AUDIO_MODEL", defaultAudioModel, warn);
-  if (audioModel === "thedrummer/cydonia-24b-v4.1") {
-    warn(`OPENROUTER_AUDIO_MODEL: прежняя модель поддерживает только текст; используется ${defaultAudioModel}.`);
+  if (RETIRED_AUDIO_MODELS.has(audioModel)) {
+    warn(`OPENROUTER_AUDIO_MODEL: ${audioModel} больше не расшифровывает голос; используется ${defaultAudioModel}.`);
     audioModel = defaultAudioModel;
   }
 

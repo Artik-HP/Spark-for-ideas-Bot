@@ -20,9 +20,10 @@ async function service(fn, env = {}) {
 
 test("STT reliability: default and known legacy audio-chat fallback use an audio-capable model", () => {
   const warnings = [];
-  assert.equal(buildConfig({}, () => {}).AUDIO_FALLBACK_MODEL, "google/gemini-2.5-flash");
+  assert.equal(buildConfig({}, () => {}).AUDIO_FALLBACK_MODEL, "google/gemini-3.5-flash-lite");
   const legacy = buildConfig({ OPENROUTER_AUDIO_MODEL: "thedrummer/cydonia-24b-v4.1" }, (message) => warnings.push(message));
-  assert.equal(legacy.AUDIO_FALLBACK_MODEL, "google/gemini-2.5-flash");
+  assert.equal(legacy.AUDIO_FALLBACK_MODEL, "google/gemini-3.5-flash-lite");
+  assert.equal(buildConfig({ OPENROUTER_AUDIO_MODEL: "google/gemini-2.5-flash" }, () => {}).AUDIO_FALLBACK_MODEL, "google/gemini-3.5-flash-lite", "снятая с OpenRouter модель");
   assert.ok(warnings.some((message) => message.includes("OPENROUTER_AUDIO_MODEL")));
   assert.equal(buildConfig({ OPENROUTER_AUDIO_MODEL: "openai/gpt-audio-mini" }, () => {}).AUDIO_FALLBACK_MODEL, "openai/gpt-audio-mini");
 });
@@ -34,7 +35,7 @@ test("STT reliability: exhausted dedicated routes reach the audio fallback with 
     or.chat = () => reply("fallback transcript");
     assert.equal(await router.transcribeAudio(audio, "ogg"), "fallback transcript");
     const request = or.chatRequests()[0].body;
-    assert.equal(request.model, "google/gemini-2.5-flash");
+    assert.equal(request.model, "google/gemini-3.5-flash-lite");
     assert.deepEqual(request.messages[0].content[1].input_audio, { data: audio.toString("base64"), format: "ogg" });
   });
 });
@@ -45,7 +46,7 @@ test("STT reliability: a fallback payload error does not mask the provider outag
     or.chat = () => failure(400, "synthetic unsupported payload");
     await assert.rejects(router.transcribeAudio(Buffer.from("synthetic"), "ogg"), (error) => {
       assert.equal(error.status, 503);
-      assert.equal(error.transcriptionErrors.at(-1).model, "google/gemini-2.5-flash");
+      assert.equal(error.transcriptionErrors.at(-1).model, "google/gemini-3.5-flash-lite");
       assert.ok(error.transcriptionErrors.at(-1).details.includes("status=400"));
       return true;
     });

@@ -417,7 +417,7 @@ node scripts/bot-password.js --set --env /path/to/.env
 | `OPENROUTER_VISION_MODEL` | `openai/gpt-4o-mini` | Модель разбора фото. |
 | `OPENROUTER_STT_MODEL` | `openai/whisper-large-v3-turbo` | Первая модель транскрипции. |
 | `OPENROUTER_STT_LANGUAGE` | пусто | Необязательная подсказка языка, например `ru`. |
-| `OPENROUTER_AUDIO_MODEL` | `google/gemini-2.5-flash` | Резервная транскрипция через чат-модель, принимающую аудио. |
+| `OPENROUTER_AUDIO_MODEL` | `google/gemini-3.5-flash-lite` | Резервная транскрипция через чат-модель, принимающую аудио. |
 | `STT_TOTAL_TIMEOUT_MS` | `60000` | Общее время расшифровки со всеми запасными моделями. |
 | `OPENROUTER_MAX_TOKENS` | `1500` | Предел генерации обычного ответа. |
 | `OPENROUTER_FALLBACK_MODELS` | пусто | До трёх резервных чат-моделей через запятую (маршрутизация `models` OpenRouter). |
