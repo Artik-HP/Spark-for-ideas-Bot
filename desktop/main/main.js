@@ -6,6 +6,7 @@ const { createApp } = require("./app-api");
 const { createDesk } = require("./desk");
 const { createDialogs } = require("./dialogs");
 const { createDispatcher } = require("./ipc");
+const { createShot } = require("./shot");
 
 // The Electron side: the window, its rules and the system features. What the application does is in app-api.js.
 
@@ -26,6 +27,10 @@ const WEB = { preload: path.join(__dirname, "preload.js"), contextIsolation: tru
 let window = null;
 let core = null;
 let desk = null;
+let shot = null;
+// The microphone opens only for a moment after the person has pressed its button.
+const MIC_MS = 5000;
+let micUntil = 0;
 let quitting = false;
 // Events for the window that has not drawn itself yet: a reminder may be due at the very start.
 let waiting = [];
@@ -73,8 +78,11 @@ function serveWindow() {
 function closeDoors() {
   const { defaultSession } = session;
 
-  defaultSession.setPermissionRequestHandler((contents, permission, done) => done(false));
-  defaultSession.setPermissionCheckHandler(() => false);
+  const micWanted = () => Date.now() < micUntil;
+
+  defaultSession.setPermissionRequestHandler((contents, permission, done, { mediaTypes = [], requestingUrl = "" }) => done(permission === "media" &&
+    mediaTypes.length === 1 && mediaTypes[0] === "audio" && requestingUrl.startsWith(`${ORIGIN}/`) && micWanted()));
+  defaultSession.setPermissionCheckHandler((contents, permission, origin, { mediaType }) => permission === "media" && mediaType === "audio" && micWanted());
   // The page itself has no network: every request to OpenRouter is made by the main process.
   defaultSession.webRequest.onBeforeRequest((details, done) => done({ cancel: !/^(?:app:\/\/spark\/|devtools:)/.test(details.url) }));
 
@@ -125,6 +133,7 @@ function createWindow() {
   });
 
   window.once("ready-to-show", () => window.show());
+  window.on("hide", () => window?.webContents.send("event", { kind: "hidden" }));
   window.on("close", (event) => {
     const { trayExplained } = windowState();
     const stays = !quitting && core.actions["settings.get"].run({}).settings.closeToTray;
@@ -222,6 +231,17 @@ function systemActions() {
       desk.toggleQuick();
       return {};
     } },
+    "mic.allow": { spec: {}, run: () => {
+      micUntil = Date.now() + MIC_MS;
+      return {};
+    } },
+    "app.paste": { spec: {}, run: () => {
+      const { text: max } = core.actions["app.state"].run({}).limits;
+      const copied = clipboard.readText().trim();
+
+      return { text: copied.slice(0, max), cut: copied.length > max };
+    } },
+    ...shot.actions,
     "app.grow": { spec: {}, run: () => {
       desk.growQuick();
       return {};
@@ -257,12 +277,36 @@ function systemActions() {
 }
 
 async function start() {
+  // Whether the main window was on the screen before a shot.
+  let restore = false;
+
   await app.whenReady();
   Menu.setApplicationMenu(null);
   serveWindow();
   closeDoors();
+  shot = createShot({
+    url: `${ORIGIN}/`,
+    webPreferences: WEB,
+    test: !app.isPackaged && app.commandLine.hasSwitch("test-file"),
+    // Our windows would only cover what the person wants to show. They come back after the picture.
+    hideWindows() {
+      const shown = Boolean(window?.isVisible() && !window.isMinimized());
+
+      restore = shown;
+      if (shown) window.hide();
+      return desk.hideQuick() || shown;
+    },
+    showAgain: () => {
+      if (restore) showWindow();
+    },
+    deliver(bytes) {
+      open({ screen: "chat" });
+      sendToWindow({ kind: "picture", bytes });
+    }
+  });
   desk = createDesk({
     actions: { "reminders.add": { run: (args) => core.actions["reminders.add"].run(args) } },
+    takeShot: () => shot.start().catch((error) => logger.warn("The screen was not captured:", error)),
     url: `${ORIGIN}/`,
     webPreferences: WEB,
     open,

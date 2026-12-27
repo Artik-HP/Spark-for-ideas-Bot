@@ -10,7 +10,7 @@ const HELP = [
   "Здесь работают команды бота:",
   "/idea тема, /brainstorm тема, /word слово — придумать идеи;",
   "/evolve код, /combine код код, /plan, /spec, /mvp, /project код — работа с сохранённой идеей;",
-  "/spark, /ideas, /frame, /challenge, /reset — открыть нужный экран;",
+  "/spark, /ideas, /frame, /lab, /challenge, /reset — открыть нужный экран;",
   "/style идеи, собеседник или классика — сменить характер."
 ].join("\n");
 
@@ -65,6 +65,8 @@ function parseCommand(message) {
     case "frame":
     case "taste":
       return { open: "profile" };
+    case "lab":
+      return { open: "lab" };
     case "status":
       return { open: "settings" };
     case "reset":

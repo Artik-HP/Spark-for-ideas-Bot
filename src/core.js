@@ -39,5 +39,8 @@ module.exports = {
   profile: require("./ideas/profile"),
   present: require("./ideas/present"),
   local: require("./ideas/local"),
-  word: require("./ideas/word")
+  word: require("./ideas/word"),
+
+  labTexts: require("./lab/texts"),
+  LabService: require("./lab/service").LabService
 };

@@ -47,6 +47,6 @@ test("банк не переполняется, напоминания из пр
 test("чужой файл не принимается", () => {
   assert.equal(parseExport("[]").error, "not_an_export");
   assert.equal(parseExport("{").error, "not_json");
-  assert.equal(parseExport("x".repeat(6 * 1024 * 1024)).error, "file_too_large");
+  assert.equal(parseExport("x".repeat(21 * 1024 * 1024)).error, "file_too_large");
   assert.equal(parseExport(JSON.stringify({ version: 2, facts: { 1: [] } })).error, "unknown_version");
 });

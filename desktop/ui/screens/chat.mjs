@@ -1,6 +1,8 @@
 import { ask, attempt, call, confirm, emit, on, refreshState, shared, toast } from "../api.mjs";
 import { answerBody, answerTools, problemBody, runCommand, waiting } from "../answer.mjs";
-import { button, h, replace } from "../dom.mjs";
+import { button, h, iconButton, replace } from "../dom.mjs";
+import { createMic, insertText } from "../mic.mjs";
+import { readPicture } from "../picture.mjs";
 import { renderText } from "../text.mjs";
 
 const TEXT_FILE = /\.(?:txt|md|markdown|csv|tsv|json|log|js|ts|py|html|css|xml|ya?ml|ini|srt)$/i;
@@ -8,12 +10,29 @@ const STARTERS = ["Придумай, чем удивить друзей в су�
 
 export function createChatScreen() {
   const list = h("div", { class: "messages", role: "log", "aria-label": "Разговор" });
-  const input = h("textarea", { rows: 2, maxlength: shared.state.limits.text, placeholder: "Напиши сообщение или перетащи сюда текстовый файл", "aria-label": "Сообщение", onkeydown: (event) => {
+  const input = h("textarea", { rows: 2, maxlength: shared.state.limits.text, placeholder: "Напиши сообщение, вставь или перетащи картинку или текстовый файл", "aria-label": "Сообщение", onpaste: (event) => {
+    const { clipboardData } = event;
+    const [file] = clipboardData.files;
+
+    // Word and Excel put both a text and its picture there: the text is meant.
+    if (!file || clipboardData.getData("text/plain")) return;
+    event.preventDefault();
+    attempt(() => takeFile(file));
+  }, onkeydown: (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       send();
     }
   } });
+  const attached = h("div", { class: "attached", hidden: true });
+  const chooser = h("input", { type: "file", hidden: true, accept: "image/*,text/*,.md,.csv,.json,.log,.yml,.yaml,.ini,.srt", onchange: () => {
+    const [file] = chooser.files;
+
+    if (file) attempt(() => takeFile(file)).finally(() => { chooser.value = ""; });
+  } });
+  const mic = createMic((text) => insertText(input, text));
+  // The one picture that goes with the next message: { canvas, data }.
+  let picture = null;
   const submit = button("Отправить", () => send(), { kind: "primary asks" });
   const persona = h("select", { "aria-label": "Характер", onchange: () => attempt(async () => {
     const { text } = await call("chat.persona", { persona: persona.value });
@@ -54,10 +73,24 @@ export function createChatScreen() {
     toEnd();
   }
 
+  function attach(next) {
+    picture = next;
+    attached.hidden = !next;
+    if (next) {
+      replace(attached, next.canvas, h("span", { class: "hint" }, "Картинка уйдёт модели вместе с сообщением."), button("Убрать", () => attach(null), { kind: "small ghost" }));
+      input.focus();
+    }
+  }
+
   // The text of a dropped file goes into the field: the person sees what will be sent and adds a question.
   async function takeFile(file) {
+    if (file.type.startsWith("image/")) {
+      attach(await readPicture(file));
+      return;
+    }
+
     if (!TEXT_FILE.test(file.name) && !file.type.startsWith("text/")) {
-      toast("Пока понимаю только текстовые файлы.", { problem: true });
+      toast("Понимаю картинки и текстовые файлы.", { problem: true });
       return;
     }
 
@@ -90,8 +123,8 @@ export function createChatScreen() {
     toast("Разговор забыт.");
   }
 
-  async function send(text = input.value.trim()) {
-    if (!text || running) return;
+  async function send(text = input.value.trim(), image = picture) {
+    if ((!text && !image) || running) return;
     if (shared.busy) {
       toast("Сначала дождись ответа на прошлый вопрос или отмени его.", { problem: true });
       return;
@@ -101,14 +134,15 @@ export function createChatScreen() {
     const place = bubble("assistant", wait);
 
     if (list.querySelector(".empty")) replace(list);
-    list.append(bubble("user", h("p", {}, text)), place);
+    list.append(bubble("user", image?.canvas, text ? h("p", {}, text) : null), place);
     input.value = "";
+    attach(null);
     running = true;
     live = true;
     toEnd();
 
     try {
-      const result = await ask("chat.send", { text });
+      const result = image ? await ask("chat.picture", { image: image.data, ...(text ? { text } : {}) }) : await ask("chat.send", { text });
 
       if (result.open) {
         place.previousElementSibling.remove();
@@ -129,11 +163,12 @@ export function createChatScreen() {
         place.remove();
         if (!list.childElementCount) drawEmpty();
         if (!input.value) input.value = text;
+        if (!picture) attach(image);
       } else {
         replace(place, problemBody(error, () => {
           place.previousElementSibling?.remove();
           place.remove();
-          send(text);
+          send(text, image);
         }));
       }
     } finally {
@@ -148,6 +183,7 @@ export function createChatScreen() {
     if (!running) attempt(reload);
   });
   on("state", (state) => { persona.value = state.persona; });
+  on("picture", (bytes) => attempt(async () => attach(await readPicture(new Blob([bytes])))));
   persona.value = shared.state.persona;
 
   return {
@@ -158,13 +194,15 @@ export function createChatScreen() {
     } },
       h("header", { class: "page-head" }, h("h1", {}, "Чат"), h("span", { class: "spacer" }), persona, button("Забыть разговор", () => attempt(reset), { kind: "ghost" })),
       list,
-      h("form", { class: "composer", onsubmit: (event) => event.preventDefault() }, input, submit)),
+      h("form", { class: "composer", onsubmit: (event) => event.preventDefault() }, attached, input, chooser,
+        h("div", { class: "row" }, iconButton("attach", "Приложить картинку или текстовый файл", () => chooser.click()), iconButton("shot", "Снимок области экрана", () => attempt(() => call("shot.start"))), mic.node, h("span", { class: "spacer" }), submit))),
     async show({ send: message, wanted } = {}) {
       // Answers of the other screens belong to the same talk.
       if (!running && (!live || message)) await reload();
       live = false;
       if (wanted === "reset") await reset();
-      else if (message) await send(message);
+      // A command of another screen has nothing to do with the attached picture.
+      else if (message) await send(message, null);
       else input.focus();
     }
   };

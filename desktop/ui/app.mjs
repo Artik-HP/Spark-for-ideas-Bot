@@ -3,6 +3,7 @@ import { attempt, call, emit, on, refreshState, shared, toast } from "./api.mjs"
 import { button, h, icon, replace } from "./dom.mjs";
 import { createBankScreen } from "./screens/bank.mjs";
 import { createChatScreen } from "./screens/chat.mjs";
+import { createLabScreen } from "./screens/lab.mjs";
 import { createProfileScreen } from "./screens/profile.mjs";
 import { createRemindersScreen } from "./screens/reminders.mjs";
 import { createSettingsScreen } from "./screens/settings.mjs";
@@ -13,6 +14,7 @@ const SECTIONS = [
   { id: "chat", label: "Чат", name: "chat", create: createChatScreen },
   { id: "bank", label: "Банк идей", name: "bank", create: createBankScreen },
   { id: "reminders", label: "Напоминания", name: "bell", create: createRemindersScreen },
+  { id: "lab", label: "Лаборатория", name: "lab", create: createLabScreen },
   { id: "profile", label: "Рамки и вкус", name: "frame", create: createProfileScreen },
   { id: "settings", label: "Настройки", name: "settings", create: createSettingsScreen }
 ];
@@ -58,6 +60,7 @@ function onSystemEvent(event) {
   if (event.kind === "open") open(event.target);
   if (event.kind === "reminder") showReminder(event.reminder);
   if (event.kind === "daily") toast(`Искра дня: ${event.text}`);
+  if (event.kind === "picture") emit("picture", event.bytes);
   if (event.kind === "changed") {
     emit("bank");
     emit("answered");

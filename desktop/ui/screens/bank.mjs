@@ -119,7 +119,7 @@ export function createBankScreen() {
           await load();
           await openIdea(idea.id);
         }), { kind: "small ghost" }))))) : null,
-      h("div", { class: "row" }, button("Изменить", () => drawForm(idea), { kind: "ghost" }), button("Напомнить", () => emit("open", { screen: "reminders", idea: { id: idea.id, title: idea.title, step: idea.next_step } }), { kind: "ghost" }), button("Удалить", () => attempt(async () => {
+      h("div", { class: "row" }, button("Изменить", () => drawForm(idea), { kind: "ghost" }), button("Напомнить", () => emit("open", { screen: "reminders", idea: { id: idea.id, title: idea.title, step: idea.next_step } }), { kind: "ghost" }), button("Сделать программу", () => emit("open", { screen: "lab", idea: { id: idea.id, title: idea.title } }), { kind: "ghost" }), button("Удалить", () => attempt(async () => {
         const choice = await confirm({ title: `Удалить «${idea.title}»?`, text: "Идея исчезнет вместе с версиями и напоминаниями. Вернуть её будет нельзя.", actions: [{ label: "Удалить", value: "yes", kind: "danger" }] });
 
         if (choice !== "yes") return;

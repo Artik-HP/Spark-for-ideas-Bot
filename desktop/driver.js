@@ -88,6 +88,14 @@ function drive({ send, problems }) {
     },
     type: (selector, value) => run(`${visible} const field = [...document.querySelectorAll(${JSON.stringify(selector)})].find(seen); field.focus(); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event("input", { bubbles: true })); field.dispatchEvent(new Event("change", { bubbles: true }));`),
     text: (selector) => run(`${visible} return [...document.querySelectorAll(${JSON.stringify(selector)})].filter(seen).map((node) => node.innerText).join("\\n");`),
+    async drag(from, to) {
+      const mouse = (type, [x, y], buttons) => send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1 });
+
+      await mouse("mousePressed", from, 1);
+      await mouse("mouseMoved", [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2], 1);
+      await mouse("mouseMoved", to, 1);
+      return () => mouse("mouseReleased", to, 0);
+    },
     async screenshot(file) {
       const { data } = await send("Page.captureScreenshot", { format: "png" });
 
@@ -108,7 +116,7 @@ async function startWindow({ profile = fs.mkdtempSync(path.join(os.tmpdir(), "sp
   // Set by editors built on Electron: with it the binary is plain Node.
   delete env.ELECTRON_RUN_AS_NODE;
 
-  const child = spawn(require("electron"), [__dirname, `--user-data-dir=${profile}`, "--remote-debugging-port=0", `--openrouter-url=${openRouter.baseUrl}`, `--test-file=${file}`], { stdio: "ignore", env });
+  const child = spawn(require("electron"), [__dirname, `--user-data-dir=${profile}`, "--remote-debugging-port=0", `--openrouter-url=${openRouter.baseUrl}`, `--test-file=${file}`, "--use-fake-device-for-media-stream"], { stdio: "ignore", env });
   const exited = new Promise((resolve) => { child.once("exit", resolve); });
   const connection = await connect(profile, "").catch((error) => {
     child.kill();

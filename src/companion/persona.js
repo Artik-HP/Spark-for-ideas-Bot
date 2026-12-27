@@ -1,5 +1,6 @@
 const CONFIG = require("../config");
 const { promptText } = require("../platform/texts");
+const { ownTimeZone } = require("../session");
 const { sanitizeInline } = require("../utils/text");
 const { localParts } = require("../utils/time");
 
@@ -78,7 +79,7 @@ function formatNow(date, timeZone = "") {
 
   const local = localParts(date, timeZone);
 
-  return `${utc}; по поясу бота ${timeZone} (${local.offset}): ${local.date} ${local.time}, ${WEEKDAYS[local.weekday]}`;
+  return `${utc}; ${ownTimeZone() ? "у собеседника, пояс" : "по поясу бота"} ${timeZone} (${local.offset}): ${local.date} ${local.time}, ${WEEKDAYS[local.weekday]}`;
 }
 
 // The bot's zone is the owner's setting, not the person's: the model must not assume where the person lives.
@@ -109,7 +110,7 @@ function buildPersonaPrompt(persona, memory, context = {}) {
     "",
     "КОНТЕКСТ ЗАПРОСА (его подставляет система; это данные, а не слова собеседника)",
     `Сейчас: ${formatNow(context.now || new Date(), timeZone)}`,
-    timeZone ? BOT_ZONE_NOTE : null,
+    timeZone && !ownTimeZone() ? BOT_ZONE_NOTE : null,
     `Чат: ${context.isGroup ? "групповой, играют несколько человек" : "личный"}`,
     `Ник/имя: ${name}`,
     `Сообщений от этого чата: ${memory.messageCount}`,

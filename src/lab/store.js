@@ -61,6 +61,7 @@ class LabStore {
   }
 
   open() {
+    if (this.closed) throw new Error("LAB_STORE_CLOSED");
     if (this.data) return;
     this.acquire();
     try {
@@ -137,7 +138,10 @@ class LabStore {
     return structuredClone(result);
   }
 
-  close() {
+  // `final`: the process is leaving. An answer that comes later must not open the file again; its request stays
+  // "running" on the disk and is read as "unknown" next time.
+  close({ final = false } = {}) {
+    this.closed = final;
     if (this.locked) {
       releasePidLock(`${this.filename}.lock`, this.token);
       this.locked = false;

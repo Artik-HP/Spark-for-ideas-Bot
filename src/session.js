@@ -6,19 +6,24 @@ const SINGLE_PERSON = {
   checkContext: () => {},
   // The id of the person, or null outside of any session.
   contextUserId: () => null,
-  isOwner: () => false
+  isOwner: () => false,
+  // Whether the time zone of the settings is the person's own. The bot's is that of the bot's owner.
+  ownTimeZone: () => false
 };
+
+// What a session may leave out.
+const OPTIONAL = new Set(["ownTimeZone"]);
 
 let current = SINGLE_PERSON;
 
 function provideSession(session) {
   for (const name of Object.keys(SINGLE_PERSON)) {
-    if (typeof session?.[name] !== "function") {
+    if (typeof session?.[name] !== "function" && !OPTIONAL.has(name)) {
       throw new Error(`SESSION_${name}`);
     }
   }
 
-  current = session;
+  current = { ...SINGLE_PERSON, ...session };
 }
 
 module.exports = {
@@ -26,5 +31,6 @@ module.exports = {
   sessionProvided: () => current !== SINGLE_PERSON,
   checkContext: () => current.checkContext(),
   contextUserId: () => current.contextUserId(),
-  isOwner: (id) => current.isOwner(id)
+  isOwner: (id) => current.isOwner(id),
+  ownTimeZone: () => current.ownTimeZone()
 };

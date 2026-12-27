@@ -10,7 +10,7 @@ const SNOOZE_MINUTES = 15;
 const QUICK = { width: 640, height: 184 };
 const QUICK_TALL = 480;
 
-function createDesk({ actions, url, webPreferences, open, isWindowActive, showInWindow, warn }) {
+function createDesk({ actions, takeShot, url, webPreferences, open, isWindowActive, showInWindow, warn }) {
   // Electron forgets a notification nobody holds, and its buttons stop working.
   const shown = new Set();
   let tray = null;
@@ -19,7 +19,11 @@ function createDesk({ actions, url, webPreferences, open, isWindowActive, showIn
   let hotkeyWorks = false;
 
   function hideQuick() {
-    quick?.hide();
+    if (!quick?.isVisible()) return false;
+
+    quick.hide();
+    quick.webContents.send("event", { kind: "hidden" });
+    return true;
   }
 
   function toggleQuick() {
@@ -54,6 +58,7 @@ function createDesk({ actions, url, webPreferences, open, isWindowActive, showIn
     tray?.setContextMenu(Menu.buildFromTemplate([
       { label: "Открыть", click: () => open({}) },
       { label: "Быстрое окно", ...(hotkeyWorks ? { accelerator: hotkey, registerAccelerator: false } : {}), click: toggleQuick },
+      { label: "Снимок области экрана", click: takeShot },
       { type: "separator" },
       { label: "Выход", click: () => app.quit() }
     ]));

@@ -6,7 +6,7 @@ const { AppError } = require("./errors");
 // Files are chosen in the dialogs of Windows and read or written here: the window neither names nor learns a path.
 // `testFile` stands in for the person's choice in smoke.js, only in a run from the sources.
 
-const MAX_BYTES = 10 * 1024 * 1024;
+const MAX_BYTES = 40 * 1024 * 1024;
 
 function createDialogs({ files, parent, testFile }) {
   // The chosen file between "here is what it holds" and "yes, add it".
@@ -37,6 +37,10 @@ function createDialogs({ files, parent, testFile }) {
     "file.text": {
       spec: { text: { type: "custom", required: true, parse: (raw) => (typeof raw === "string" && raw && raw.length <= 200000 ? { ok: true, value: raw } : { ok: false, error: "text" }) } },
       run: ({ text }) => save({ name: "Идеи.md", content: text })
+    },
+    "file.tool": {
+      spec: { id: { type: "string", max: 24, required: true } },
+      run: ({ id }) => save(files.tool({ id }))
     },
     // Says what the file would add; nothing is added yet.
     "file.open": {

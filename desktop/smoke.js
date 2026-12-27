@@ -16,6 +16,10 @@ const IDEAS = [
   { title: "Библиотека запахов", pitch: "Банки с запахами города, которые можно взять домой на неделю и вернуть с запиской.", first_step: "Собрать три банки: дождь, пекарня, метро", tags: ["город"] },
   { title: "Карта тишины", pitch: "Где в районе тихо и в какие часы: по отметкам соседей.", first_step: "Обойти двор вечером и отметить три точки" }
 ];
+const said = (value) => ({ status: 200, body: { model: "test/strong", choices: [{ finish_reason: "stop", message: { role: "assistant", content: JSON.stringify(value) } }], usage: { total_tokens: 700, cost: 0.0012 } } });
+const PROGRAMS = { ideas: ["Журнал посылок", "Полка находок", "Ключи соседям"].map((title) => ({ title, problem: "Посылки оставляют у консьержа, и никто не знает, чья где лежит.", audience: "жильцы одного дома", input: "номер квартиры и отметка", output: "кто и когда забрал", mvp: ["Список посылок", "Поиск по квартире", "Отметка о выдаче"], stack: "одна страница HTML", effort: "2–3 вечера, если знаешь основы", validation: "неделя у одного консьержа", limitations: "работает на одном компьютере", monetization: "гипотеза: небольшой взнос дома" })) };
+const PLAN = { input: "Номер квартиры", processing: "Поиск по списку", output: "Строка с датой и именем", tasks: ["Сверстать список", "Добавить поиск", "Сохранять отметки"], acceptance: ["Посылка находится по номеру", "Отметка не пропадает после перезапуска"], demo: "Показать консьержу за две минуты" };
+const TOOL = { kind: "html", code: "<!DOCTYPE html>\n<html lang=\"ru\"><body><h1>Журнал посылок</h1></body></html>", instructions: "Открой файл в браузере и введи номер квартиры.", examples: [{ input: "12", output: "Анна, 3 мая" }, { input: "99", output: "посылок нет" }], validation: "Пустой номер не принимается." };
 const showIdeas = () => ({ status: 200, body: { choices: [{ message: { role: "assistant", content: "", tool_calls: [{ id: "call_1", type: "function", function: { name: "ideas_present", arguments: JSON.stringify({ intro: "Вот что вышло из этой искры.", ideas: IDEAS }) } }] } }], usage: { total_tokens: 900, cost: 0.0021 } } });
 
 async function main() {
@@ -92,6 +96,71 @@ async function main() {
     await window.until("!document.querySelector('.waiting') && document.querySelector('.composer textarea').value === 'Передумал'", "отмена вернула текст");
     say("чат: ответ пришёл, отмена освободила окно и вернула текст");
 
+    or.chat = () => reply("На картинке жёлтая звезда.");
+    await window.type(".composer textarea", "Что здесь?");
+    await window.run("const canvas = document.createElement('canvas'); canvas.width = 3000; canvas.height = 1200; const pen = canvas.getContext('2d'); pen.fillStyle = '#1b1a2e'; pen.fillRect(0, 0, 3000, 1200); pen.fillStyle = '#ffc233'; pen.fillRect(1300, 400, 400, 400); const blob = await new Promise((done) => canvas.toBlob(done)); const files = new DataTransfer(); files.items.add(new File([blob], 'фото.png', { type: 'image/png' })); document.querySelector('.chat').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: files }));");
+    await window.until("document.querySelector('.attached canvas')?.width === 2048", "картинка приложена и уменьшена");
+    await shot("picture");
+    await window.press("Отправить");
+    await window.until("document.querySelector('.message.user canvas') && document.querySelector('.messages').innerText.includes('жёлтая звезда')", "ответ о картинке");
+    assert.match(or.chatRequests().at(-1).body.messages.at(-1).content[1].image_url.url, /^data:image\/png;base64,/);
+
+    await window.press("Снимок области");
+    const overlay = await window.openPage("shot.html");
+    await overlay.until("document.querySelector('#screen').width === 800", "экран показан");
+    await overlay.until("innerWidth === screen.width && innerHeight === screen.height", "снимок закрывает весь экран");
+    const release = await overlay.drag([200, 150], [500, 350]);
+    if (shots) await overlay.screenshot(path.join(shots, "shot.png"));
+    // The window closes in answer to the release, so nothing answers it.
+    release().catch(() => {});
+    await window.until("document.querySelector('.attached canvas')", "снимок приложен к сообщению");
+    assert.ok(await window.run("const { width } = document.querySelector('.attached canvas'); return width > 50 && width < 400"), "взята только обведённая часть");
+    await window.press("Убрать", ".attached");
+    say("картинки: файл уменьшен и разобран, снимок области приложен, ничего не ушло само");
+
+    assert.equal(await window.run("return navigator.mediaDevices.getUserMedia({ audio: true }).then(() => 'слышит', (error) => error.name)"), "NotAllowedError", "без кнопки микрофон закрыт");
+    await window.press("Продиктовать");
+    await window.until("document.querySelector('#screen-chat .mic-clock')?.textContent === '0:01'", "идёт запись");
+    await shot("mic");
+    assert.equal(await window.run("return navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'видит', (error) => error.name)"), "NotAllowedError", "камера закрыта всегда");
+    await window.press("Готово", ".mic");
+    await window.until("document.querySelector('.composer textarea').value.includes('привет из голосового')", "речь стала текстом");
+    assert.ok(Buffer.from(or.sttRequests()[0].body.input_audio.data, "base64").subarray(0, 4).equals(Buffer.from("RIFF")));
+    await window.type(".composer textarea", "");
+    say("микрофон: открывается только кнопкой, речь попадает в поле и не отправляется");
+
+    await window.press("Лаборатория", "#tabs");
+    or.chat = () => said(PROGRAMS);
+    await window.type("#screen-lab textarea", "Посылки в подъезде теряются. Знаю основы HTML, есть выходные.");
+    await window.press("Придумать 3 программы");
+    await window.until("document.querySelectorAll('.lab-idea').length === 3", "три программы");
+    await shot("lab-ideas");
+    await window.press("Взять в работу");
+    or.chat = () => said(PLAN);
+    await window.press("Составить план");
+    await window.until("document.querySelector('#screen-lab').innerText.includes('1. Сверстать список')", "план");
+    or.chat = () => said(TOOL);
+    await window.press("Сделать: страница HTML");
+    await window.until("document.querySelector('#screen-lab .card')", "инструмент");
+    await window.press("Сохранить файл");
+    await until(() => fs.existsSync(window.file), "файл инструмента");
+    assert.equal(fs.readFileSync(window.file, "utf8"), TOOL.code);
+    fs.rmSync(window.file);
+    await shot("lab-project");
+    await window.press("Сравнить промпты");
+    or.chat = ({ body }) => said(body.messages[0].content.includes("абзацем") ? "Синяя кружка на триста миллилитров." : "Кружка: не боится кипятка, помещается в подстаканник, приятный синий цвет.");
+    await window.run("const fields = [...document.querySelectorAll('#screen-lab input[type=text], #screen-lab textarea')].filter((node) => node.checkVisibility()); ['Описание кружки', 'Кружка, синяя, 300 мл', 'Опиши одним абзацем', 'Назови три преимущества'].forEach((text, at) => { fields[at].value = text; });");
+    await window.press("Сравнить: 2 запроса");
+    await window.until("document.querySelectorAll('#screen-lab .pair .card').length === 2", "сравнение");
+    await shot("lab-compare");
+    await window.press("Уроки");
+    await window.press("Начать");
+    await window.type("#screen-lab .code-input", "7");
+    await window.press("Проверить", "#screen-lab");
+    await window.until("document.querySelector('#screen-lab').innerText.includes('Пока нет')", "неверный ответ объяснён");
+    await shot("lab-lesson");
+    say("лаборатория: программа, план, файл, сравнение и урок");
+
     await window.press("Рамки и вкус", "#tabs");
     await window.press("Windows", "#screen-profile");
     await window.until("document.querySelector('.toasts').innerText.includes('Рамки сохранены')", "рамки");
@@ -118,6 +187,12 @@ async function main() {
     assert.ok(await quick.run("return innerHeight") < 240, "без ответа окно низкое");
     await quick.press("Записать в банк");
     await quick.until("document.querySelector('textarea').value === ''", "мысль записана");
+    await quick.type("textarea", "Во дворе решили сделать общую полку. ".repeat(8));
+    or.chat = () => reply("Во дворе будет общая полка.");
+    await quick.press("Сократить");
+    await quick.until("document.querySelector('.answer').innerText.includes('будет общая полка')", "текст сокращён");
+    if (shots) await quick.screenshot(path.join(shots, "quick-text.png"));
+    assert.equal(or.chatRequests().at(-1).body.messages.length, 2, "разговор с этим текстом не уходит");
     await quick.type("textarea", "двор зимой");
     or.chat = showIdeas;
     await quick.press("Придумать идеи");

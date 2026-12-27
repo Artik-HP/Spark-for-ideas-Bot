@@ -8,6 +8,8 @@ const { createKeyStore } = require("./key-store");
 const { createModels } = require("./models");
 const { createUsageHistory } = require("./usage-history");
 const { parseCommand } = require("./commands");
+const { createLab } = require("./lab");
+const { TEXT_WORKS, textRequest } = require("./text-works");
 
 // Everything the window can ask for. Each action is { spec, run }: the argument rules (src/companion/args.js) and the
 // function over the shared core. No Electron here, so the tests call the same actions in plain Node.
@@ -28,6 +30,27 @@ const text = (max = MAX_TEXT) => ({
     return value.length > max ? { ok: false, error: `text is too long (max ${max} characters)` } : { ok: true, value };
   }
 });
+
+// A picture as the page has drawn it. Only its beginning is looked at: the rest is for the model.
+const PICTURE = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]{20}/;
+const picture = {
+  type: "custom",
+  parse(raw) {
+    if (typeof raw !== "string" || !PICTURE.test(raw)) return { ok: false, error: "image must be a data URL" };
+    return raw.length * 0.75 > config.MAX_IMAGE_BYTES ? { ok: false, error: "image is too large" } : { ok: true, value: raw };
+  }
+};
+// A recording: WAV, the one format every speech model takes.
+const recording = {
+  type: "custom",
+  parse(raw) {
+    const head = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0, 4), ...raw.subarray(8, 12)) : "";
+
+    if (head !== "RIFFWAVE") return { ok: false, error: "audio must be WAV" };
+    return raw.length > config.MAX_AUDIO_BYTES ? { ok: false, error: "audio is too large" } : { ok: true, value: raw };
+  }
+};
+const ABOUT_PICTURE = "Что на изображении? Опиши важные детали и ответь по сути.";
 
 async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version = "", notify = () => {} }) {
   const file = (name) => path.join(dataDir, name);
@@ -60,7 +83,8 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
       if (running.getStore()?.cancelled) throw new AppError("CANCELLED", "Ответ отменён.");
     },
     contextUserId: () => null,
-    isOwner: () => true
+    isOwner: () => true,
+    ownTimeZone: () => true
   });
 
   core.lifecycle.resetModules();
@@ -107,15 +131,23 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
 
   const person = () => ({ id: Number(ME), first_name: settings.get().name });
 
-  async function answer(build, fallback) {
+  function requireKey() {
+    if (!keys.value()) throw new AppError("NO_KEY", describeFailure({ code: "NO_KEY" }).message);
+  }
+
+  // The usual question: it goes into the talk, with its functions and memory.
+  async function talk(build) {
     let ideas = [];
 
+    requireKey();
+    const reply = await core.engine.respond(ME, build(), person(), { type: "private", onIdeas: (shown) => { ideas = shown; } });
+
+    return { text: reply, ideas };
+  }
+
+  async function answer(work, fallback) {
     try {
-      if (!keys.value()) throw new AppError("NO_KEY", describeFailure({ code: "NO_KEY" }).message);
-
-      const reply = await core.engine.respond(ME, build(), person(), { type: "private", onIdeas: (shown) => { ideas = shown; } });
-
-      return { text: reply, ideas };
+      return await work();
     } catch (error) {
       const problem = describeFailure(error);
 
@@ -135,11 +167,12 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
 
   // One answer at a time, like in a chat of the bot. A cancelled one frees the queue at once: the request on its way
   // cannot be recalled (and may be billed), but nothing more is asked and its answer is not kept.
-  function ask(build, fallback) {
+  function perform(paidWork, fallback) {
     const task = { cancelled: false };
     const cancelled = new Promise((resolve, reject) => {
       task.cancel = () => {
         task.cancelled = true;
+        task.onCancel?.();
         reject(new AppError("CANCELLED", "Ответ отменён."));
       };
     });
@@ -147,7 +180,7 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
       if (task.cancelled) return cancelled;
 
       current = task;
-      const work = running.run(task, () => answer(build, fallback));
+      const work = running.run(task, () => answer(paidWork, fallback));
 
       work.catch(() => {});
       return Promise.race([work, cancelled]);
@@ -160,6 +193,38 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     current ||= task;
     return job;
   }
+
+  const ask = (build, fallback) => perform(() => talk(build), fallback);
+
+  // ---------------------------------------------------------------- pictures, speech, a piece of text
+
+  function askAboutPicture({ image, text: question }) {
+    const values = settings.get();
+    const id = values.imageModel || values.model;
+    const model = models.find(id);
+
+    // Known before the request, so nobody pays for a refusal.
+    if (model && !model.images) throw new AppError("NO_IMAGES", `${model.name} не видит картинки. Выбери в настройках модель для картинок.`);
+
+    return perform(async () => {
+      requireKey();
+      return { text: await core.openrouter.askAIWithImage(ME, question || ABOUT_PICTURE, { dataUrl: image }, person()), ideas: [] };
+    });
+  }
+
+  const transcribe = ({ audio }) => perform(async () => {
+    requireKey();
+    return { text: await core.openrouter.transcribeAudio(audio, "wav") };
+  });
+
+  // Asked beside the talk: the text may be anything the person has copied, and it stays out of the memory.
+  const workOnText = ({ kind, text: content }) => perform(async () => {
+    requireKey();
+    const reply = await core.openrouter.requestToolCompletion(textRequest(kind, content), { temperature: 0.3 });
+
+    if (!reply.text.trim()) throw Object.assign(new Error("EMPTY"), { code: "EMPTY_REPLY" });
+    return { text: reply.text.trim(), ideas: [] };
+  });
 
   // ---------------------------------------------------------------- sparks
 
@@ -301,6 +366,10 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     return ask(() => requests.projectRequest(ideaOf(id), part, frameLine()), () => core.local.localProject(ideaOf(id), part, frameOf()));
   }
 
+  const lab = createLab({ core, me: ME, text, running, requireKey, perform, ideaOf, decode, saveToBank: saveIdea });
+
+  core.lifecycle.registerModule("lab", lab.hooks);
+
   // ---------------------------------------------------------------- reminders and the daily spark
 
   const REMINDER_REFUSALS = {
@@ -358,6 +427,7 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
       if (!ideas.length) throw new AppError("EMPTY", "В банке пока нет идей.");
       return { name: `ideas-${cards.dateStamp()}.md`, content: core.redact(cards.renderIdeasMarkdown(ideas, cards.dateStamp())) };
     },
+    tool: ({ id: wanted }) => lab.file(wanted),
     // `apply: false` counts on a copy of the data and changes nothing.
     import(content, { apply = false } = {}) {
       const parsed = core.transfer.parseExport(content);
@@ -375,6 +445,7 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
       report.taste = Boolean(profile) && !own.taste.signals && Boolean(profile.taste?.signals);
       report.daily = /^([01]\d|2[0-3]):[0-5]\d$/.test(found.daily?.time) && !core.reminders.dailyOf(store, ME) ? found.daily.time : null;
 
+      report.lab = found.lab ? lab.importData(found.lab, { apply }) : { added: 0, known: 0, noRoom: 0, skipped: 0 };
       if (apply && (report.frame || report.taste)) tastes.restore(ME, ME, profile);
       if (apply && report.daily) core.reminders.setDaily(store, { chatId: ME, userId: ME, time: report.daily, timeZone: config.BOT_TIMEZONE }, Date.now());
       return report;
@@ -391,7 +462,14 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     ...Object.values(core.local.PROJECT_KINDS).map(({ heading }) => `${heading}.`)
   ];
 
+  const PICTURE_HEAD = "[Image attached]";
+
   function describeMessage({ role, content }) {
+    if (role === "user" && content.startsWith(PICTURE_HEAD)) {
+      const question = content.slice(PICTURE_HEAD.length).replace(/^\nCaption\/request: /, "");
+
+      return { role, request: true, text: ["Картинка", question === ABOUT_PICTURE ? "" : question].filter(Boolean).join(" · ") };
+    }
     if (role !== "user" || !REQUEST_HEADS.some((head) => content.startsWith(head))) return { role, text: content };
 
     const lines = content.split("\n");
@@ -442,6 +520,7 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
   const frameRule = (name) => ({ type: "enum", values: ["", ...Object.keys(core.profile.FRAMES[name].options)] });
 
   const actions = {
+    ...lab.actions,
     "app.state": { spec: none, run: () => ({
       ...describeSettings(),
       persona: core.persona.resolvePersona(core.memory.getUserMemory(ME)),
@@ -450,11 +529,15 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
       chaosLevels: modes.CHAOS_LEVELS,
       platforms: Object.entries(core.word.PLATFORMS).map(([name, { name: label }]) => ({ id: name, label })),
       statuses: bank.IDEA_STATUSES,
+      textWorks: Object.entries(TEXT_WORKS).map(([name, { label }]) => ({ id: name, label })),
       limits: { text: MAX_TEXT, ideas: bank.IDEA_LIMITS }
     }) },
 
     "chat.history": { spec: none, run: () => core.memory.getUserMemory(ME).messages.filter(({ role }) => role !== "system").map(describeMessage) },
     "chat.send": { spec: { text: { ...text(), required: true } }, run: sendMessage },
+    "chat.picture": { spec: { image: { ...picture, required: true }, text: text() }, run: askAboutPicture },
+    "chat.transcribe": { spec: { audio: { ...recording, required: true } }, run: transcribe },
+    "text.work": { spec: { kind: { type: "enum", values: Object.keys(TEXT_WORKS), required: true }, text: { ...text(), required: true } }, run: workOnText },
     "chat.cancel": { spec: none, run: () => {
       current?.cancel();
       return { cancelled: Boolean(current) };
@@ -667,6 +750,7 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     // Everything on disk, files released: called once, when the application quits.
     close() {
       current?.cancel();
+      lab.close();
       reminders.stop();
       writer.flush();
       core.memory.closeMemory();

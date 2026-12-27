@@ -10,6 +10,9 @@ const THEMES = ["system", "light", "dark"];
 
 const DEFAULTS = Object.freeze({
   model: "openai/gpt-4o-mini",
+  // Empty: the same model as in the chat.
+  imageModel: "",
+  labModel: "",
   fallbackModels: [],
   favorites: [],
   dailyTokens: 0,
@@ -27,6 +30,8 @@ const model = {
 
 const SPEC = {
   model,
+  imageModel: { type: "custom", parse: (raw) => (raw === "" ? { ok: true, value: "" } : model.parse(raw)) },
+  labModel: { type: "custom", parse: (raw) => (raw === "" ? { ok: true, value: "" } : model.parse(raw)) },
   fallbackModels: { type: "list", maxItems: 3, item: model },
   favorites: { type: "list", maxItems: 50, item: model },
   dailyTokens: { type: "int", min: 0, max: 1e9 },
@@ -88,6 +93,10 @@ function toConfig(settings, { memoryFile, key, timeZone, baseUrl }) {
     OPENROUTER_API_KEY: key,
     OPENROUTER_BASE_URL: baseUrl,
     OPENROUTER_MODEL: settings.model,
+    OPENROUTER_VISION_MODEL: settings.imageModel || settings.model,
+    AI_LAB_MODEL: settings.labModel,
+    // The bot protects its owner from other people; here the person pays and has limits of their own.
+    AI_LAB_DAILY_REQUESTS: 200,
     OPENROUTER_FALLBACK_MODELS: settings.fallbackModels.join(","),
     AI_DAILY_TOKEN_BUDGET: settings.dailyTokens,
     AI_DAILY_COST_BUDGET: settings.dailyDollars,

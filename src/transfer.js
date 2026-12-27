@@ -10,7 +10,8 @@ const bank = require("./ideas/bank");
 // is already there changes; a second import of the same file adds nothing.
 
 const VERSION = 1;
-const MAX_CHARS = 5 * 1024 * 1024;
+// The lab alone may hold 10 MB.
+const MAX_CHARS = 20 * 1024 * 1024;
 const MAX_ENTRIES = 5000;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const { titleChars, pitchChars, nextChars, tags, tagChars } = bank.IDEA_LIMITS;
@@ -51,7 +52,7 @@ function parseExport(text) {
     return { ok: false, error: "not_json" };
   }
 
-  if (!isObject(file) || !["ideaBank", "facts", "reminders", "sparkProfile", "dailySpark"].some((name) => file[name])) {
+  if (!isObject(file) || !["ideaBank", "facts", "reminders", "sparkProfile", "dailySpark", "lab"].some((name) => file[name])) {
     return { ok: false, error: "not_an_export" };
   }
 
@@ -66,7 +67,9 @@ function parseExport(text) {
       facts: allChats(file.facts).slice(0, MAX_ENTRIES),
       reminders: (Array.isArray(file.reminders) ? file.reminders : []).slice(0, MAX_ENTRIES),
       profiles: isObject(file.sparkProfile) ? Object.values(file.sparkProfile).filter(isObject) : [],
-      daily: isObject(file.dailySpark) ? file.dailySpark : null
+      daily: isObject(file.dailySpark) ? file.dailySpark : null,
+      // Goes into its own storage: LabService.importData().
+      lab: isObject(file.lab) ? file.lab : null
     }
   };
 }

@@ -33,6 +33,9 @@ export function button(label, onclick, { kind = "", name, ...props } = {}) {
   return h("button", { type: "button", class: `button ${kind}`.trim(), onclick, ...props }, name ? icon(name) : null, label);
 }
 
+// A button that is only a picture: its name is for the tooltip and for screen readers.
+export const iconButton = (name, label, onclick) => h("button", { type: "button", class: "icon-button", title: label, "aria-label": label, onclick }, icon(name));
+
 export function field(label, control, hint) {
   return h("label", { class: "field" }, h("span", { class: "field-label" }, label), control, hint ? h("span", { class: "hint" }, hint) : null);
 }

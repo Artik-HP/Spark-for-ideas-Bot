@@ -1,7 +1,7 @@
 // The place where an answer of the model appears: waiting with a cancel button, the text, the ideas that can be saved,
 // or the reason why there is no answer.
 import { ask, attempt, call, emit, saveIdea, toast } from "./api.mjs";
-import { button, h, icon, replace } from "./dom.mjs";
+import { button, h, iconButton, replace } from "./dom.mjs";
 import { renderText } from "./text.mjs";
 
 export function runCommand(command) {
@@ -26,7 +26,7 @@ export function ideaRows(ideas) {
   }));
 }
 
-const tool = (name, label, run) => h("button", { type: "button", class: "icon-button", title: label, "aria-label": label, onclick: () => attempt(run) }, icon(name));
+const tool = (name, label, run) => iconButton(name, label, () => attempt(run));
 
 export function answerTools(text) {
   return h("div", { class: "answer-tools" },
@@ -72,7 +72,8 @@ export function problemBody(error, retry) {
       retry && error.code !== "NO_KEY" ? button("Повторить", retry, { kind: "small ghost" }) : null));
 }
 
-export function createAnswer() {
+// `body` draws the result: by default a text with ideas. `run` resolves with the result, or undefined without one.
+export function createAnswer({ body = answerBody } = {}) {
   const node = h("section", { class: "answer", "aria-live": "polite", hidden: true });
 
   async function run(name, args, { asks = true } = {}) {
@@ -88,14 +89,16 @@ export function createAnswer() {
       const result = await (asks ? ask : call)(name, args);
 
       node.hidden = false;
-      replace(node, answerBody(result));
+      replace(node, body(result));
+      return result;
     } catch (error) {
       if (error.code === "CANCELLED") {
         node.hidden = true;
-        return;
+        return undefined;
       }
       node.hidden = false;
       replace(node, problemBody(error, () => run(name, args, { asks })));
+      return undefined;
     } finally {
       wait?.stop();
     }

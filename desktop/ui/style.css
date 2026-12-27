@@ -78,7 +78,7 @@ main { min-width: 0; height: 100%; }
 .pane, .stack { display: grid; gap: 16px; }
 .pane > *, .stack > * { min-width: 0; }
 .stack > .button { justify-self: start; }
-.page > .stack + .stack { padding-top: 22px; border-top: 1px solid var(--line); }
+.page > .stack + .stack:not(.lab-part) { padding-top: 22px; border-top: 1px solid var(--line); }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .row.end { justify-content: flex-end; }
 .spacer { flex: 1; }
@@ -159,7 +159,14 @@ textarea { resize: vertical; }
 .message.user { align-self: flex-end; padding: 9px 14px; border-radius: 14px 14px 4px 14px; background: var(--slot); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .message.request { background: none; border: 1px dashed var(--line); color: var(--muted); font-size: 13.5px; }
 .message.assistant { align-self: flex-start; padding: 14px 18px; border: 1px solid var(--line); border-radius: 14px 14px 14px 4px; background: var(--surface); }
-.composer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
+.message.user { display: grid; gap: 8px; }
+.message canvas { max-width: 100%; max-height: 240px; border-radius: 8px; }
+.composer { display: grid; gap: 8px; }
+.attached { display: flex; align-items: center; gap: 12px; }
+.attached canvas { max-width: 160px; max-height: 84px; border: 1px solid var(--line); border-radius: 8px; }
+.composer .icon-button:hover:enabled { background: var(--surface); }
+.mic { display: inline-flex; align-items: center; gap: 8px; }
+.mic-clock { min-width: 34px; font-variant-numeric: tabular-nums; }
 .composer textarea { resize: none; }
 .empty { display: grid; justify-items: start; gap: 14px; max-width: 46ch; margin: 24px 0; color: var(--muted); }
 .starters { display: grid; gap: 8px; justify-items: start; }
@@ -201,13 +208,32 @@ input[type="time"], input[type="datetime-local"] { width: auto; justify-self: st
 .reminder-stack { position: fixed; top: 16px; right: 20px; z-index: 4; display: grid; gap: 10px; width: 340px; }
 .reminder-card { display: grid; gap: 8px; padding: 14px 16px; border: 1.5px solid var(--accent); border-radius: 14px; background: var(--surface); box-shadow: 0 8px 28px rgb(0 0 0 / 0.18); }
 
+/* lab */
+.facts { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 6px 14px; }
+.facts dt { color: var(--muted); font-size: 13.5px; }
+.facts dd { white-space: pre-line; overflow-wrap: anywhere; user-select: text; }
+.lab-idea + .lab-idea { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+.stack.card { align-content: start; border-style: solid; }
+.answer > .hint + .lab-idea { margin-top: 14px; }
+.plain { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.code-input, .plain.task { font-family: var(--mono); }
+.plain.task { font-size: 15px; font-weight: 400; }
+.card .prose pre { max-height: 320px; overflow: auto; }
+
 /* quick window */
 .quick main { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); gap: 12px; height: 100%; padding: 16px; border: 1px solid var(--line); }
 .quick textarea { font-size: 17px; resize: none; }
 .quick .answer { overflow-y: auto; padding: 14px 16px; }
+/* While it listens, the row belongs to the microphone. */
+.quick .row:has(.mic .button) > .button { display: none; }
 .quick .toasts { position: fixed; inset: auto 16px 16px; }
 .quick-spark { display: flex; align-items: center; gap: 10px; min-height: 30px; color: var(--muted); }
 .quick-values { flex: 1; font-family: var(--serif); }
+
+/* shot of the screen */
+.shot { background: #000000; cursor: crosshair; user-select: none; }
+.shot canvas { display: block; width: 100vw; height: 100vh; }
+.shot p { position: fixed; top: 24px; left: 50%; padding: 8px 16px; border-radius: 10px; background: #1b1a2e; color: #f4efe4; transform: translateX(-50%); pointer-events: none; }
 
 /* messages and questions */
 .toasts { display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; flex: 1; min-height: 0; overflow: hidden; }

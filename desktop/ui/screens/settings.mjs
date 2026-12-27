@@ -47,7 +47,15 @@ function createKeySection() {
 }
 
 function createModelSection() {
+  // What the list below chooses for. An empty value of the last two means "the same as in the chat".
+  const PURPOSES = {
+    chat: { name: "model", label: "чат и идеи" },
+    images: { name: "imageModel", label: "картинки" },
+    lab: { name: "labModel", label: "лаборатория" }
+  };
   const wish = { query: "", tools: true, images: false, free: false, favorites: false };
+  const boxes = {};
+  let purpose = "chat";
   const current = h("div", { class: "stack" });
   const rows = h("ul", { class: "model-list" });
   const note = h("p", { class: "hint" });
@@ -63,7 +71,7 @@ function createModelSection() {
     draw();
   } });
   const flag = (name, label) => {
-    const box = h("input", { type: "checkbox", checked: wish[name], onchange: () => {
+    const box = boxes[name] = h("input", { type: "checkbox", checked: wish[name], onchange: () => {
       wish[name] = box.checked;
       draw();
     } });
@@ -71,15 +79,28 @@ function createModelSection() {
     return h("label", { class: "check" }, box, label);
   };
 
+  const purposes = choices("Для чего модель", Object.entries(PURPOSES).map(([value, { label }]) => ({ value, label })), (value) => {
+    purpose = value;
+    // Only the chat needs functions, only pictures need eyes.
+    for (const [name, on] of [["tools", value === "chat"], ["images", value === "images"]]) {
+      wish[name] = on;
+      boxes[name].checked = on;
+    }
+    draw();
+  }, { value: purpose });
+
   function drawCurrent() {
     const { settings } = shared.state;
-    const model = models.find(({ id }) => id === settings.model);
+    const { name } = PURPOSES[purpose];
+    const model = models.find(({ id }) => id === (settings[name] || settings.model));
 
     replace(current,
-      h("p", {}, h("strong", {}, model?.name || settings.model), model ? ` · ${priceOf(model)}` : ""),
+      h("p", {}, h("strong", {}, model?.name || settings[name] || settings.model), settings[name] ? "" : ", та же, что в чате", model ? ` · ${priceOf(model)}` : ""),
+      purpose !== "chat" && settings[name] ? button("Как в чате", () => update({ [name]: "" }), { kind: "small ghost" }) : null,
+      purpose === "images" && model && !model.images ? h("p", { class: "notice" }, "Эта модель не видит картинки. Выбери из списка ту, что видит.") : null,
       models.length && !model ? h("p", { class: "notice problem" }, "Этой модели в OpenRouter больше нет. Выбери другую из списка.") : null,
-      model && !model.tools ? h("p", { class: "notice" }, "Эта модель не вызывает функции: идеи придут простым текстом, а сохранить идею или поставить напоминание из чата не получится.") : null,
-      settings.fallbackModels.length ? h("div", { class: "row" }, h("span", { class: "hint" }, "Если она не отвечает:"), settings.fallbackModels.map((id) => button(`${id} ×`, () => update({ fallbackModels: settings.fallbackModels.filter((entry) => entry !== id) }), { kind: "small ghost", "aria-label": `Убрать запасную модель ${id}` }))) : null);
+      purpose === "chat" && model && !model.tools ? h("p", { class: "notice" }, "Эта модель не вызывает функции: идеи придут простым текстом, а сохранить идею или поставить напоминание из чата не получится.") : null,
+      purpose === "chat" && settings.fallbackModels.length ? h("div", { class: "row" }, h("span", { class: "hint" }, "Если она не отвечает:"), settings.fallbackModels.map((id) => button(`${id} ×`, () => update({ fallbackModels: settings.fallbackModels.filter((entry) => entry !== id) }), { kind: "small ghost", "aria-label": `Убрать запасную модель ${id}` }))) : null);
   }
 
   function draw() {
@@ -91,14 +112,15 @@ function createModelSection() {
 
     replace(rows, found.slice(0, SHOWN).map((model) => {
       const favorite = settings.favorites.includes(model.id);
-      const chosen = model.id === settings.model;
+      const { name, label } = PURPOSES[purpose];
+      const chosen = model.id === settings[name];
       const spare = settings.fallbackModels.includes(model.id);
 
       return h("li", { class: chosen ? "chosen" : "" },
         h("div", { class: "model-name" }, h("strong", {}, model.name), h("span", { class: "hint" }, `${priceOf(model)} · память ${context(model.context)}${model.tools ? "" : " · без функций"}${model.images ? " · видит картинки" : ""}`)),
         h("button", { type: "button", class: "icon-button star", "aria-pressed": String(favorite), title: favorite ? "Убрать из избранных" : "В избранные", "aria-label": `${favorite ? "Убрать из избранных" : "В избранные"}: ${model.name}`, onclick: () => update({ favorites: favorite ? settings.favorites.filter((id) => id !== model.id) : [...settings.favorites, model.id].slice(-50) }) }, "★"),
-        chosen || spare || settings.fallbackModels.length >= 3 ? null : button("Запасная", () => update({ fallbackModels: [...settings.fallbackModels, model.id] }, "Она ответит, если основная недоступна."), { kind: "small ghost" }),
-        button(chosen ? "Выбрана" : "Выбрать", () => update({ model: model.id, fallbackModels: settings.fallbackModels.filter((id) => id !== model.id) }, `Теперь отвечает ${model.name}.`), { kind: "small", disabled: chosen }));
+        purpose !== "chat" || chosen || spare || settings.fallbackModels.length >= 3 ? null : button("Запасная", () => update({ fallbackModels: [...settings.fallbackModels, model.id] }, "Она ответит, если основная недоступна."), { kind: "small ghost" }),
+        button(chosen ? "Выбрана" : "Выбрать", () => update(purpose === "chat" ? { model: model.id, fallbackModels: settings.fallbackModels.filter((id) => id !== model.id) } : { [name]: model.id }, purpose === "chat" ? `Теперь отвечает ${model.name}.` : `${model.name}: ${label}.`), { kind: "small", disabled: chosen }));
     }));
     note.textContent = !found.length ? "Ничего не нашлось. Попробуй снять фильтры." : found.length > SHOWN ? `Показаны ${SHOWN} из ${found.length}: уточни поиск.` : `Моделей: ${found.length}`;
   }
@@ -120,7 +142,7 @@ function createModelSection() {
   on("state", () => (models.length ? draw() : drawCurrent()));
 
   return {
-    node: h("section", { class: "stack" }, h("h2", {}, "Модель"), current, search,
+    node: h("section", { class: "stack" }, h("h2", {}, "Модель"), purposes, current, search,
       h("div", { class: "row" }, flag("tools", "умеет функции"), flag("images", "видит картинки"), flag("free", "бесплатные"), flag("favorites", "избранные"), h("span", { class: "spacer" }), button("Обновить список", () => load(true), { kind: "small ghost" })),
       note, rows),
     load
@@ -220,14 +242,15 @@ function createDataSection() {
 
     if (!chosen) return;
 
-    const lines = [counted("Идеи", report.ideas), counted("Факты о тебе", report.facts), counted("Напоминания", report.reminders),
+    const lines = [counted("Идеи", report.ideas), counted("Факты о тебе", report.facts), counted("Напоминания", report.reminders), counted("Лаборатория", report.lab),
       report.frame ? "Рамки: возьму из файла" : null, report.taste ? "Вкус искр: возьму из файла" : null, report.daily ? `Искра дня: включу в ${report.daily}` : null].filter(Boolean);
-    const useful = report.ideas.added || report.facts.added || report.reminders.added || report.frame || report.taste || report.daily;
+    const useful = report.ideas.added || report.facts.added || report.reminders.added || report.lab.added || report.frame || report.taste || report.daily;
     const choice = await confirm({ title: `Файл «${name}»`, text: useful ? `${lines.join("\n")}\n\nТо, что уже есть, не изменится.` : "Всё из этого файла уже есть, добавлять нечего.", actions: useful ? [{ label: "Добавить", value: "yes" }] : [] });
 
     if (choice !== "yes") return;
     await call("file.import");
     emit("bank");
+    emit("lab");
     toast("Готово: данные добавлены.");
   });
   const erase = () => attempt(async () => {
@@ -240,7 +263,7 @@ function createDataSection() {
   return h("section", { class: "stack" }, h("h2", {}, "Данные"),
     h("p", { class: "hint" }, "Идеи, разговор и настройки лежат только на этом компьютере. В OpenRouter уходит лишь то, что ты спрашиваешь у модели."),
     h("div", { class: "row" }, button("Сохранить всё в файл", () => save("data")), button("Банк идей для чтения", () => save("bank")), button("Добавить из файла", load)),
-    h("p", { class: "hint" }, "Подходит и файл, который бот присылает по команде /export. Разговора и ключа в файле нет."),
+    h("p", { class: "hint" }, "Подходит и файл, который бот присылает по команде /export. Разговора, картинок и ключа в файле нет."),
     h("div", { class: "row" }, button("Открыть папку", () => attempt(() => call("app.folder")), { kind: "ghost" }), button("Удалить все данные", erase, { kind: "ghost danger-text" }), h("span", { class: "spacer" }), link("Исходный код", "project"), h("span", { class: "hint" }, `Версия ${shared.state.version}`)));
 }
 
