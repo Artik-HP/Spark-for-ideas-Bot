@@ -1,4 +1,5 @@
 const { drawSparks } = require("./spark");
+const { DOMAIN_CATEGORIES } = require("./catalog");
 
 // What a chat was shown lately: so that the next spark does not repeat the last ones, and so that the model can redraw
 // one ingredient of the last spark ("поменяй только поворот"). Kept in memory only, on purpose: after a restart the bot
@@ -31,6 +32,8 @@ function createSparkHistory({ maxChats = MAX_CHATS, ttlMs = TTL_MS, now = Date.n
     return {
       values: new Set(entry ? entry.sparks.flatMap((spark) => Object.values(spark)) : []),
       techniques: new Set(entry ? entry.techniques : []),
+      // Area groups of the last sparks, oldest first; areas without a group (mode pools) are left out.
+      groups: entry ? entry.sparks.map((spark) => DOMAIN_CATEGORIES[spark.domain]).filter(Boolean) : [],
       last: entry?.last || null,
       lastTechnique: entry?.techniques.at(-1) || null
     };
