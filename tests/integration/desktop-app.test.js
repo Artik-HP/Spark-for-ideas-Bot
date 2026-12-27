@@ -281,6 +281,78 @@ test("рамки и сброс: рамки идут в запрос, /reset за
   });
 });
 
+test("напоминания и искра дня: поставить, отложить, выключить", async () => {
+  await withApp({ key: "" }, async ({ app, call, notified }) => {
+    const { id } = await call("bank.save", { title: "Кофе по подписке", pitch: "Абонемент на кофе в трёх кофейнях." });
+    const { at } = await call("reminders.add", { text: "позвонить в кофейню", minutes: 10, idea: id });
+    const [item] = (await call("reminders.list", {})).list;
+
+    assert.ok(Math.abs(at - Date.now() - 600000) < 5000);
+    assert.deepEqual({ text: item.text, idea: item.idea }, { text: "позвонить в кофейню", idea: { id, title: "Кофе по подписке" } });
+    assert.equal((await call("bank.get", { id })).reminder, item.at);
+    await assert.rejects(call("reminders.add", { text: "вчера", at: new Date(Date.now() - 86400000).toISOString() }), (error) => error.code === "REMINDER_REFUSED");
+    assert.deepEqual(await call("reminders.cancel", { id: item.id }), { cancelled: 1 });
+
+    await call("bank.remove", { id });
+    await call("reminders.add", { text: "отложено", minutes: 15, idea: id });
+    assert.equal((await call("reminders.list", {})).list[0].idea, null, "идеи уже нет — напоминание остаётся обычным");
+
+    const { daily } = await call("daily.set", { time: "09:00" });
+    assert.ok(daily.next > Date.now());
+    await app.tick(daily.next + 1000);
+    assert.deepEqual(notified.map(({ kind }) => kind), ["reminder", "daily"]);
+    assert.equal(notified[0].reminder.text, "отложено");
+    assert.equal((await call("spark.open", { code: notified[1].code })).code, notified[1].code);
+    assert.equal((await call("daily.set", { time: "" })).daily, null);
+    await assert.rejects(call("daily.set", { time: "9:00" }), (error) => error.code === "BAD_ARGUMENTS");
+  });
+});
+
+test("экспорт и импорт: всё переезжает на другой компьютер, повтор ничего не добавляет", async () => {
+  const from = await startApp({ key: "" });
+  let file;
+
+  try {
+    const { id } = await from.call("bank.save", { title: "Кофе по подписке", pitch: "Абонемент на кофе в трёх кофейнях.", first_step: "Зайти в первую", tags: ["еда"] });
+
+    await from.call("bank.save", { title: "Карта тишины", pitch: "Где в районе тихо и когда именно." });
+    await from.call("bank.update", { id, status: "exploring" });
+    await from.call("reminders.add", { text: "зайти в кофейню", minutes: 60, idea: id });
+    await from.call("profile.frame", { time: "вечер" });
+    await from.call("daily.set", { time: "08:30" });
+    file = await from.app.files.data();
+    assert.match(file.name, /^my-data-\d{4}-\d{2}-\d{2}\.json$/);
+    assert.match(from.app.files.bank().content, /## Кофе по подписке/);
+  } finally {
+    await from.stop();
+  }
+
+  await withApp({ key: "" }, async ({ app, call }) => {
+    await call("bank.save", { title: "Карта тишины!", pitch: "Моя собственная версия карты, её нельзя затирать." });
+
+    const preview = app.files.import(file.content);
+
+    assert.deepEqual([preview.ideas.added, preview.ideas.known, preview.reminders.added, preview.frame, preview.daily], [1, 1, 1, true, "08:30"]);
+    assert.equal((await call("bank.list", {})).total, 1, "предпросмотр ничего не меняет");
+
+    app.files.import(file.content, { apply: true });
+    const { ideas } = await call("bank.list", {});
+    const coffee = ideas.find(({ title }) => title === "Кофе по подписке");
+
+    assert.equal(ideas.length, 2);
+    assert.deepEqual([coffee.status, coffee.next_step, coffee.tags], ["exploring", "Зайти в первую", ["еда"]]);
+    assert.match(ideas.find(({ title }) => title === "Карта тишины!").pitch, /собственная/);
+    assert.equal((await call("reminders.list", {})).list[0].idea.id, coffee.id);
+    assert.deepEqual((await call("profile.get", {})).frame, { time: "вечер" });
+
+    const again = app.files.import(file.content, { apply: true });
+    assert.deepEqual([again.ideas.added, again.reminders.added, again.facts.added, again.frame, again.daily], [0, 0, 0, false, null]);
+    assert.equal((await call("bank.list", {})).total, 2);
+    assert.throws(() => app.files.import("не json"), (error) => error.code === "BAD_FILE");
+    assert.throws(() => app.files.import("{\"version\":1}"), (error) => error.code === "BAD_FILE");
+  });
+});
+
 test("напоминание, поставленное моделью, приходит уведомлением", async () => {
   const world = await startApp();
   const { dir, or } = world;

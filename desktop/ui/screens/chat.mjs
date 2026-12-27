@@ -1,13 +1,14 @@
 import { ask, attempt, call, confirm, emit, on, refreshState, shared, toast } from "../api.mjs";
-import { answerBody, problemBody, runCommand, waiting } from "../answer.mjs";
+import { answerBody, answerTools, problemBody, runCommand, waiting } from "../answer.mjs";
 import { button, h, replace } from "../dom.mjs";
 import { renderText } from "../text.mjs";
 
+const TEXT_FILE = /\.(?:txt|md|markdown|csv|tsv|json|log|js|ts|py|html|css|xml|ya?ml|ini|srt)$/i;
 const STARTERS = ["Придумай, чем удивить друзей в субботу", "Сравни мои идеи и скажи, с какой начать", "Напомни завтра в 10 проверить идею"];
 
 export function createChatScreen() {
   const list = h("div", { class: "messages", role: "log", "aria-label": "Разговор" });
-  const input = h("textarea", { rows: 2, maxlength: shared.state.limits.text, placeholder: "Напиши сообщение", "aria-label": "Сообщение", onkeydown: (event) => {
+  const input = h("textarea", { rows: 2, maxlength: shared.state.limits.text, placeholder: "Напиши сообщение или перетащи сюда текстовый файл", "aria-label": "Сообщение", onkeydown: (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       send();
@@ -39,6 +40,9 @@ export function createChatScreen() {
   async function reload() {
     const messages = await call("chat.history");
 
+    // A question went out meanwhile: its answer must find its place in the list.
+    if (running) return;
+
     if (!messages.length) {
       drawEmpty();
       return;
@@ -46,8 +50,31 @@ export function createChatScreen() {
 
     replace(list, messages.map(({ role, text, request }) => (role === "user"
       ? bubble(request ? "user request" : "user", h("p", {}, text))
-      : bubble("assistant", h("div", { class: "prose" }, renderText(text, { onCommand: runCommand }))))));
+      : bubble("assistant", h("div", { class: "prose" }, renderText(text, { onCommand: runCommand })), answerTools(text)))));
     toEnd();
+  }
+
+  // The text of a dropped file goes into the field: the person sees what will be sent and adds a question.
+  async function takeFile(file) {
+    if (!TEXT_FILE.test(file.name) && !file.type.startsWith("text/")) {
+      toast("Пока понимаю только текстовые файлы.", { problem: true });
+      return;
+    }
+
+    const room = input.maxLength - input.value.length - file.name.length - 40;
+    const content = (await file.slice(0, input.maxLength * 4).text()).trim();
+
+    if (!content || room < 100) {
+      toast(content ? "Файл не поместится: сначала отправь написанное." : "В этом файле нет текста.", { problem: true });
+      return;
+    }
+
+    const cut = content.length > room;
+
+    input.value = `${input.value}${input.value ? "\n\n" : ""}Файл «${file.name}»${cut ? " (начало)" : ""}:\n${content.slice(0, room)}\n\n`;
+    input.focus();
+    input.scrollTop = input.scrollHeight;
+    if (cut) toast("Файл длинный: взял только начало.");
   }
 
   async function reset() {
@@ -117,11 +144,18 @@ export function createChatScreen() {
   }
 
   on("busy", (busy) => { submit.disabled = busy; });
+  on("talk", () => {
+    if (!running) attempt(reload);
+  });
   on("state", (state) => { persona.value = state.persona; });
   persona.value = shared.state.persona;
 
   return {
-    node: h("div", { class: "page chat" },
+    node: h("div", { class: "page chat", ondrop: (event) => {
+      const [file] = event.dataTransfer.files;
+
+      if (file) attempt(() => takeFile(file));
+    } },
       h("header", { class: "page-head" }, h("h1", {}, "Чат"), h("span", { class: "spacer" }), persona, button("Забыть разговор", () => attempt(reset), { kind: "ghost" })),
       list,
       h("form", { class: "composer", onsubmit: (event) => event.preventDefault() }, input, submit)),

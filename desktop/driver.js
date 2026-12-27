@@ -20,11 +20,11 @@ async function until(check, what, timeoutMs = 15000) {
   }
 }
 
-async function connect(profile) {
+async function connect(profile, address) {
   // Chromium writes the port it has chosen into the profile.
   const portFile = path.join(profile, "DevToolsActivePort");
   const port = await until(() => fs.existsSync(portFile) && fs.readFileSync(portFile, "utf8").split("\n")[0], "порт отладки");
-  const page = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(({ url }) => url.startsWith("app://")), "окно");
+  const page = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(({ url }) => url === `app://spark/${address}`), "окно");
   const socket = new WebSocket(page.webSocketDebuggerUrl);
   const pending = new Map();
   const problems = [];
@@ -65,23 +65,8 @@ async function connect(profile) {
   return { send, problems, close: () => socket.close() };
 }
 
-async function startWindow({ profile = fs.mkdtempSync(path.join(os.tmpdir(), "spark-smoke-")), or } = {}) {
-  const openRouter = or || await new FakeOpenRouter().start();
-
-  fs.rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
-
-  const env = { ...process.env };
-
-  // Set by editors built on Electron: with it the binary is plain Node.
-  delete env.ELECTRON_RUN_AS_NODE;
-
-  const child = spawn(require("electron"), [__dirname, `--user-data-dir=${profile}`, "--remote-debugging-port=0", `--openrouter-url=${openRouter.baseUrl}`], { stdio: "ignore", env });
-  const exited = new Promise((resolve) => { child.once("exit", resolve); });
-  const { send, problems, close } = await connect(profile).catch((error) => {
-    child.kill();
-    throw error;
-  });
-
+// What can be done with one window: read it, press a button, type, take a picture.
+function drive({ send, problems }) {
   async function run(expression) {
     const { result, exceptionDetails } = await send("Runtime.evaluate", { expression: `(async () => { ${expression} })()`, awaitPromise: true, returnByValue: true });
 
@@ -92,7 +77,7 @@ async function startWindow({ profile = fs.mkdtempSync(path.join(os.tmpdir(), "sp
   const visible = "const seen = (node) => node.checkVisibility();";
 
   return {
-    or: openRouter, profile, problems, send, run, wait,
+    problems, send, run, wait,
     until: (expression, what) => until(() => run(`${visible} return Boolean(${expression});`), what || expression),
     // Presses a visible button by the beginning of its text or of its label for screen readers.
     async press(label, within = "body") {
@@ -108,15 +93,46 @@ async function startWindow({ profile = fs.mkdtempSync(path.join(os.tmpdir(), "sp
 
       fs.writeFileSync(file, Buffer.from(data, "base64"));
     },
-    // Closes the window like its cross does and waits for the process to write everything down.
+  };
+}
+
+async function startWindow({ profile = fs.mkdtempSync(path.join(os.tmpdir(), "spark-smoke-")), or } = {}) {
+  const openRouter = or || await new FakeOpenRouter().start();
+
+  fs.rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
+
+  // Stands in for the choice in the file dialogs of Windows.
+  const file = path.join(profile, "exchange.json");
+  const env = { ...process.env };
+
+  // Set by editors built on Electron: with it the binary is plain Node.
+  delete env.ELECTRON_RUN_AS_NODE;
+
+  const child = spawn(require("electron"), [__dirname, `--user-data-dir=${profile}`, "--remote-debugging-port=0", `--openrouter-url=${openRouter.baseUrl}`, `--test-file=${file}`], { stdio: "ignore", env });
+  const exited = new Promise((resolve) => { child.once("exit", resolve); });
+  const connection = await connect(profile, "").catch((error) => {
+    child.kill();
+    throw error;
+  });
+
+  const window = drive(connection);
+
+  return {
+    ...window,
+    or: openRouter,
+    profile,
+    file,
+    // Another window of the same application, by its page.
+    openPage: async (address) => drive(await connect(profile, address)),
+    // Leaves like "Выход" of the tray does and waits for the process to write everything down.
     async quit() {
-      send("Runtime.evaluate", { expression: "window.close()" }).catch(() => {});
+      connection.send("Runtime.evaluate", { expression: "window.spark.call('app.quit')" }).catch(() => {});
 
       const timer = setTimeout(() => child.kill(), 8000);
       const code = await exited;
 
       clearTimeout(timer);
-      close();
+      connection.close();
       return code;
     },
     async clean() {
@@ -126,4 +142,4 @@ async function startWindow({ profile = fs.mkdtempSync(path.join(os.tmpdir(), "sp
   };
 }
 
-module.exports = { startWindow };
+module.exports = { startWindow, until };

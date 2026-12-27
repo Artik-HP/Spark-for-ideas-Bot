@@ -25,6 +25,7 @@ async function build() {
 
   await esbuild.build({ ...options, entryPoints: [path.join(__dirname, "main", "main.js")], outfile: path.join(DIST, "main.js"), plugins: [embedTexts] });
   await esbuild.build({ ...options, entryPoints: [path.join(__dirname, "main", "preload.js")], outfile: path.join(DIST, "preload.js") });
+  fs.copyFileSync(path.join(__dirname, "assets", "icon.ico"), path.join(DIST, "icon.ico"));
   fs.cpSync(path.join(__dirname, "ui"), path.join(DIST, "ui"), { recursive: true });
 }
 

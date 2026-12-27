@@ -1,9 +1,10 @@
 // The frame around the screens: sections, the line about the model and today's cost, moving between screens.
-import { attempt, call, on, refreshState, shared, toast } from "./api.mjs";
-import { h, icon, replace } from "./dom.mjs";
+import { attempt, call, emit, on, refreshState, shared, toast } from "./api.mjs";
+import { button, h, icon, replace } from "./dom.mjs";
 import { createBankScreen } from "./screens/bank.mjs";
 import { createChatScreen } from "./screens/chat.mjs";
 import { createProfileScreen } from "./screens/profile.mjs";
+import { createRemindersScreen } from "./screens/reminders.mjs";
 import { createSettingsScreen } from "./screens/settings.mjs";
 import { createSparkScreen } from "./screens/spark.mjs";
 
@@ -11,6 +12,7 @@ const SECTIONS = [
   { id: "spark", label: "Искра", name: "spark", create: createSparkScreen },
   { id: "chat", label: "Чат", name: "chat", create: createChatScreen },
   { id: "bank", label: "Банк идей", name: "bank", create: createBankScreen },
+  { id: "reminders", label: "Напоминания", name: "bell", create: createRemindersScreen },
   { id: "profile", label: "Рамки и вкус", name: "frame", create: createProfileScreen },
   { id: "settings", label: "Настройки", name: "settings", create: createSettingsScreen }
 ];
@@ -31,6 +33,36 @@ function open({ screen: wanted, ...params }) {
   }
 
   attempt(() => screens.get(id).screen.show?.({ ...params, wanted }));
+}
+
+const SNOOZE_MINUTES = 15;
+
+// The window is in front, so Windows shows nothing: the reminder waits here until it is answered.
+function showReminder({ text, idea }) {
+  const card = h("section", { class: "reminder-card", role: "alert" }, h("strong", {}, "Напоминание"), h("p", {}, text),
+    h("div", { class: "row" },
+      idea ? button("К идее", () => {
+        card.remove();
+        open({ screen: "bank", id: idea });
+      }, { kind: "small" }) : null,
+      button(`Через ${SNOOZE_MINUTES} минут`, () => attempt(async () => {
+        await call("reminders.add", { text, minutes: SNOOZE_MINUTES, ...(idea ? { idea } : {}) });
+        card.remove();
+      }), { kind: "small ghost" }),
+      button("Готово", () => card.remove(), { kind: "small ghost" })));
+
+  document.getElementById("reminder").append(card);
+}
+
+function onSystemEvent(event) {
+  if (event.kind === "open") open(event.target);
+  if (event.kind === "reminder") showReminder(event.reminder);
+  if (event.kind === "daily") toast(`Искра дня: ${event.text}`);
+  if (event.kind === "changed") {
+    emit("bank");
+    emit("answered");
+    emit("talk");
+  }
 }
 
 async function describeStatus() {
@@ -69,12 +101,13 @@ async function start() {
   on("open", open);
   on("state", () => attempt(describeStatus));
   on("answered", () => attempt(describeStatus));
-  window.spark.onEvent(({ kind, text }) => {
-    if (kind === "reminder") toast(text);
-  });
+  // A file dropped past the chat must not do anything.
+  for (const name of ["dragover", "drop"]) document.addEventListener(name, (event) => event.preventDefault());
 
   await describeStatus();
   open({ screen: "spark" });
+  window.spark.onEvent(onSystemEvent);
+  await call("app.ready");
 }
 
 start().catch((error) => replace(host, h("p", { class: "notice problem" }, `Окно не открылось: ${error.message}`)));

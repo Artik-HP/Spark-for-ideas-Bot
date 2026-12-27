@@ -1,7 +1,7 @@
 // The place where an answer of the model appears: waiting with a cancel button, the text, the ideas that can be saved,
 // or the reason why there is no answer.
-import { ask, attempt, call, emit, saveIdea } from "./api.mjs";
-import { button, h, replace } from "./dom.mjs";
+import { ask, attempt, call, emit, saveIdea, toast } from "./api.mjs";
+import { button, h, icon, replace } from "./dom.mjs";
 import { renderText } from "./text.mjs";
 
 export function runCommand(command) {
@@ -26,11 +26,27 @@ export function ideaRows(ideas) {
   }));
 }
 
+const tool = (name, label, run) => h("button", { type: "button", class: "icon-button", title: label, "aria-label": label, onclick: () => attempt(run) }, icon(name));
+
+export function answerTools(text) {
+  return h("div", { class: "answer-tools" },
+    tool("copy", "Скопировать ответ", async () => {
+      await call("app.copy", { text });
+      toast("Ответ скопирован.");
+    }),
+    tool("file", "Сохранить ответ в файл", async () => {
+      const { saved, name } = await call("file.text", { text });
+
+      if (saved) toast(`Сохранено: ${name}`);
+    }));
+}
+
 export function answerBody({ text, ideas, local, problem }) {
   return [
     local && problem ? h("p", { class: "notice" }, `${problem.message} Вместо ответа модели — набросок без AI.`) : null,
     h("div", { class: "prose" }, renderText(text, { onCommand: runCommand })),
-    ideaRows(ideas)
+    ideaRows(ideas),
+    answerTools(text)
   ].filter(Boolean);
 }
 

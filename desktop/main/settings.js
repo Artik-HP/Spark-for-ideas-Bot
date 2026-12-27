@@ -4,6 +4,8 @@ const { parseArgs } = require("../../src/companion/args");
 // Settings of the application, without secrets: settings.json in the data folder. The key lives in key-store.js.
 
 const MODEL_ID = /^[~A-Za-z0-9._-]{1,60}\/[A-Za-z0-9._:-]{1,100}$/;
+// "Ctrl+Alt+I"; at least one of Ctrl, Alt and Win, otherwise an ordinary key would stop typing everywhere.
+const HOTKEY = /^(?=.*\b(?:Ctrl|Alt|Super)\+)(?:(?:Ctrl|Alt|Shift|Super)\+){1,4}(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Space)$/;
 const THEMES = ["system", "light", "dark"];
 
 const DEFAULTS = Object.freeze({
@@ -13,7 +15,9 @@ const DEFAULTS = Object.freeze({
   dailyTokens: 0,
   dailyDollars: 0,
   name: "",
-  theme: "system"
+  theme: "system",
+  hotkey: "Ctrl+Alt+I",
+  closeToTray: true
 });
 
 const model = {
@@ -31,7 +35,9 @@ const SPEC = {
     parse: (raw) => (typeof raw === "number" && raw >= 0 && raw <= 10000 ? { ok: true, value: raw } : { ok: false, error: "dailyDollars must be a number from 0 to 10000" })
   },
   name: { type: "string", min: 0, max: 32 },
-  theme: { type: "enum", values: THEMES }
+  theme: { type: "enum", values: THEMES },
+  hotkey: { type: "custom", parse: (raw) => (raw === "" || (typeof raw === "string" && HOTKEY.test(raw)) ? { ok: true, value: raw } : { ok: false, error: "hotkey must look like Ctrl+Alt+I" }) },
+  closeToTray: { type: "bool" }
 };
 
 // A damaged field falls back to its default alone: one bad value must not cost the rest of the settings.

@@ -94,7 +94,7 @@ main { min-width: 0; height: 100%; }
 .button.primary:hover:enabled { filter: brightness(0.95); }
 .button.ghost { background: none; }
 .button.danger { border-color: transparent; background: var(--danger); color: var(--bg); }
-.button.danger-text { color: var(--danger); }
+.button.danger-text, .problem-text { color: var(--danger); }
 .button.small { min-height: 30px; padding: 4px 11px; border-radius: 8px; font-size: 13px; }
 .button.link { min-height: 0; padding: 0; border: 0; background: none; color: var(--link); font: inherit; text-decoration: underline; }
 .icon-button { display: inline-grid; place-items: center; width: 32px; height: 32px; flex: none; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; cursor: pointer; }
@@ -138,6 +138,7 @@ textarea { resize: vertical; }
 .prose pre { margin: 0; padding: 12px; border-radius: 10px; background: var(--bg); font: 13px/1.5 var(--mono); overflow-x: auto; }
 .prose code { padding: 1px 5px; border-radius: 5px; background: var(--slot); font: 0.92em var(--mono); }
 .command { padding: 0; border: 0; background: none; color: var(--link); font: 0.95em var(--mono); text-decoration: underline; cursor: pointer; }
+.answer-tools { display: flex; justify-content: flex-end; gap: 2px; margin: 6px -8px -8px 0; }
 .idea-rows { display: grid; gap: 6px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
 .idea-rows li { display: flex; align-items: center; gap: 8px; }
 .idea-name { flex: 1; font-weight: 600; }
@@ -192,6 +193,22 @@ th, td { padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); text-ali
 th { color: var(--muted); font-size: 13px; }
 th:first-child, td:first-child { text-align: left; }
 
+/* reminders */
+.reminders { display: grid; gap: 4px; }
+.reminders li { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.reminders li > div { display: grid; flex: 1; min-width: 0; }
+input[type="time"], input[type="datetime-local"] { width: auto; justify-self: start; }
+.reminder-stack { position: fixed; top: 16px; right: 20px; z-index: 4; display: grid; gap: 10px; width: 340px; }
+.reminder-card { display: grid; gap: 8px; padding: 14px 16px; border: 1.5px solid var(--accent); border-radius: 14px; background: var(--surface); box-shadow: 0 8px 28px rgb(0 0 0 / 0.18); }
+
+/* quick window */
+.quick main { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); gap: 12px; height: 100%; padding: 16px; border: 1px solid var(--line); }
+.quick textarea { font-size: 17px; resize: none; }
+.quick .answer { overflow-y: auto; padding: 14px 16px; }
+.quick .toasts { position: fixed; inset: auto 16px 16px; }
+.quick-spark { display: flex; align-items: center; gap: 10px; min-height: 30px; color: var(--muted); }
+.quick-values { flex: 1; font-family: var(--serif); }
+
 /* messages and questions */
 .toasts { display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; flex: 1; min-height: 0; overflow: hidden; }
 .toast { padding: 9px 12px; border-radius: 10px; background: var(--ink); color: var(--bg); font-size: 13.5px; line-height: 1.4; white-space: pre-line; overflow-wrap: anywhere; }
@@ -199,6 +216,7 @@ th:first-child, td:first-child { text-align: left; }
 dialog { width: min(440px, 100% - 40px); padding: 22px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--ink); }
 dialog::backdrop { background: rgba(10, 10, 20, 0.5); }
 dialog[open] { display: grid; gap: 14px; }
+dialog p { white-space: pre-line; }
 
 @media (max-width: 1000px) {
   .shell { grid-template-columns: 176px minmax(0, 1fr); }

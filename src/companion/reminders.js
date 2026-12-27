@@ -175,7 +175,7 @@ const dailyHooks = {
 
 // `isAllowed` may be async and answers true, false or "unknown" (anything else, or a throw). Unknown leaves the
 // reminder for the next tick without spending a try. `deliverDaily(entry)` sends the daily spark card; without it the
-// scheduler leaves daily entries alone.
+// scheduler leaves daily entries alone. `send` also gets the reminder itself: the application can postpone it.
 function createReminderScheduler({ store, send, deliverDaily = null, isAllowed = () => true, now = Date.now, warn = (text) => logger.warn(text) }) {
   let running = false;
   let unknownLoggedAt = -Infinity;
@@ -316,7 +316,7 @@ function createReminderScheduler({ store, send, deliverDaily = null, isAllowed =
         }
 
         try {
-          await send(item.chatId, formatReminder(item, store.view((data) => ideaOf(data, item))));
+          await send(item.chatId, formatReminder(item, store.view((data) => ideaOf(data, item))), item);
           drop(item.id);
           delivered += 1;
         } catch (error) {

@@ -1,4 +1,4 @@
-import { attempt, call, confirm, on, saveIdea, shared, toast } from "../api.mjs";
+import { attempt, call, confirm, emit, on, saveIdea, shared, toast } from "../api.mjs";
 import { createAnswer } from "../answer.mjs";
 import { button, choices, field, h, replace } from "../dom.mjs";
 
@@ -119,7 +119,7 @@ export function createBankScreen() {
           await load();
           await openIdea(idea.id);
         }), { kind: "small ghost" }))))) : null,
-      h("div", { class: "row" }, button("Изменить", () => drawForm(idea), { kind: "ghost" }), button("Удалить", () => attempt(async () => {
+      h("div", { class: "row" }, button("Изменить", () => drawForm(idea), { kind: "ghost" }), button("Напомнить", () => emit("open", { screen: "reminders", idea: { id: idea.id, title: idea.title, step: idea.next_step } }), { kind: "ghost" }), button("Удалить", () => attempt(async () => {
         const choice = await confirm({ title: `Удалить «${idea.title}»?`, text: "Идея исчезнет вместе с версиями и напоминаниями. Вернуть её будет нельзя.", actions: [{ label: "Удалить", value: "yes", kind: "danger" }] });
 
         if (choice !== "yes") return;

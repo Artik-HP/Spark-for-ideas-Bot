@@ -1,4 +1,4 @@
-import { attempt, call, on, refreshState, shared, toast } from "../api.mjs";
+import { attempt, call, confirm, emit, on, refreshState, shared, toast } from "../api.mjs";
 import { button, choices, field, h, replace } from "../dom.mjs";
 
 const SHOWN = 60;
@@ -162,6 +162,88 @@ function createOtherSection() {
     field("Тема", choices("Тема", [{ value: "system", label: "как в Windows" }, { value: "light", label: "светлая" }, { value: "dark", label: "тёмная" }], (theme) => save({ theme }), { value: settings.theme })));
 }
 
+// A combination is read from the physical keys, so that it is the same in any keyboard layout.
+function readCombination(event) {
+  const key = event.code.match(/^(?:Key([A-Z])|Digit(\d)|(F(?:[1-9]|1[0-2]))|(Space))$/)?.slice(1).find(Boolean);
+  const held = [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", event.metaKey && "Super"].filter(Boolean);
+
+  return key && held.some((name) => name !== "Shift") ? [...held, key].join("+") : null;
+}
+
+function createDeskSection() {
+  const { settings } = shared.state;
+  const note = h("p", { class: "hint" });
+  const describe = () => {
+    const { hotkey, hotkeyWorks } = shared.state.desk;
+
+    input.value = hotkey;
+    note.classList.toggle("problem-text", Boolean(hotkey) && !hotkeyWorks);
+    note.textContent = !hotkey ? "Выключена. Быстрое окно открывается из меню значка в трее."
+      : hotkeyWorks ? "Открывает маленькое окно поверх всех: записать мысль или спросить. Esc его прячет."
+        : "Это сочетание занято другой программой. Нажми в поле другое.";
+  };
+  const save = (patch) => attempt(async () => {
+    await call("settings.update", patch);
+    await refreshState();
+    toast("Сохранено.");
+  });
+  const input = h("input", { type: "text", readonly: true, placeholder: "Нажми сочетание", onkeydown: (event) => {
+    if (event.key === "Tab") return;
+
+    event.preventDefault();
+    const combination = readCombination(event);
+
+    if (combination) save({ hotkey: combination });
+  } });
+  const tray = h("input", { type: "checkbox", checked: settings.closeToTray, onchange: () => save({ closeToTray: tray.checked }) });
+
+  on("state", describe);
+  describe();
+  return h("section", { class: "stack" }, h("h2", {}, "Быстрое окно и трей"),
+    h("div", { class: "inline-form" }, field("Горячая клавиша", input), button("Выключить", () => save({ hotkey: "" }), { kind: "ghost" }), button("Открыть окно", () => attempt(() => call("app.quick")), { kind: "ghost" })),
+    note,
+    h("label", { class: "check" }, tray, "Крестик сворачивает в трей: напоминания и искра дня продолжают приходить"));
+}
+
+const counted = (label, { added, known, noRoom, skipped, past = 0 }) => (added || known || noRoom || skipped || past
+  ? `${label}: добавлю ${added}${known ? `, уже есть ${known}` : ""}${noRoom ? `, не поместится ${noRoom}` : ""}${past ? `, в прошлом ${past}` : ""}${skipped ? `, пропущу ${skipped}` : ""}`
+  : null);
+
+function createDataSection() {
+  const save = (what) => attempt(async () => {
+    const { saved, name } = await call("file.save", { what });
+
+    if (saved) toast(`Сохранено: ${name}`);
+  });
+  const load = () => attempt(async () => {
+    const { chosen, name, report } = await call("file.open");
+
+    if (!chosen) return;
+
+    const lines = [counted("Идеи", report.ideas), counted("Факты о тебе", report.facts), counted("Напоминания", report.reminders),
+      report.frame ? "Рамки: возьму из файла" : null, report.taste ? "Вкус искр: возьму из файла" : null, report.daily ? `Искра дня: включу в ${report.daily}` : null].filter(Boolean);
+    const useful = report.ideas.added || report.facts.added || report.reminders.added || report.frame || report.taste || report.daily;
+    const choice = await confirm({ title: `Файл «${name}»`, text: useful ? `${lines.join("\n")}\n\nТо, что уже есть, не изменится.` : "Всё из этого файла уже есть, добавлять нечего.", actions: useful ? [{ label: "Добавить", value: "yes" }] : [] });
+
+    if (choice !== "yes") return;
+    await call("file.import");
+    emit("bank");
+    toast("Готово: данные добавлены.");
+  });
+  const erase = () => attempt(async () => {
+    const first = await confirm({ title: "Удалить все данные?", text: "С этого компьютера исчезнут идеи, разговор, рамки, напоминания, настройки и ключ. Вернуть их будет нельзя. Если они могут пригодиться, сначала сохрани файл.", actions: [{ label: "Продолжить", value: "yes", kind: "danger" }] });
+
+    if (first !== "yes") return;
+    if (await confirm({ title: "Точно удалить?", text: "Приложение сотрёт данные и откроется заново, пустым.", actions: [{ label: "Удалить всё", value: "yes", kind: "danger" }] }) === "yes") await call("app.erase", { sure: "удалить" });
+  });
+
+  return h("section", { class: "stack" }, h("h2", {}, "Данные"),
+    h("p", { class: "hint" }, "Идеи, разговор и настройки лежат только на этом компьютере. В OpenRouter уходит лишь то, что ты спрашиваешь у модели."),
+    h("div", { class: "row" }, button("Сохранить всё в файл", () => save("data")), button("Банк идей для чтения", () => save("bank")), button("Добавить из файла", load)),
+    h("p", { class: "hint" }, "Подходит и файл, который бот присылает по команде /export. Разговора и ключа в файле нет."),
+    h("div", { class: "row" }, button("Открыть папку", () => attempt(() => call("app.folder")), { kind: "ghost" }), button("Удалить все данные", erase, { kind: "ghost danger-text" }), h("span", { class: "spacer" }), link("Исходный код", "project"), h("span", { class: "hint" }, `Версия ${shared.state.version}`)));
+}
+
 export function createSettingsScreen() {
   const model = createModelSection();
   const usage = createUsageSection();
@@ -169,10 +251,7 @@ export function createSettingsScreen() {
 
   return {
     node: h("div", { class: "page" }, h("header", { class: "page-head" }, h("h1", {}, "Настройки")),
-      createKeySection(), model.node, createOtherSection(), usage.node,
-      h("section", { class: "stack" }, h("h2", {}, "Данные"),
-        h("p", { class: "hint" }, "Идеи, разговор и настройки лежат только на этом компьютере. В OpenRouter уходит лишь то, что ты спрашиваешь у модели."),
-        h("div", { class: "row" }, button("Открыть папку", () => attempt(() => call("app.folder")), { kind: "ghost" }), link("Исходный код", "project"), h("span", { class: "hint" }, `Версия ${shared.state.version}`)))),
+      createKeySection(), model.node, createOtherSection(), createDeskSection(), usage.node, createDataSection()),
     async show() {
       await usage.load();
       if (!loaded) {

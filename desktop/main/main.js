@@ -1,7 +1,10 @@
-const { app, BrowserWindow, Menu, Notification, clipboard, dialog, ipcMain, nativeTheme, protocol, safeStorage, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, protocol, safeStorage, session, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
+const logger = require("../../src/utils/logger");
 const { createApp } = require("./app-api");
+const { createDesk } = require("./desk");
+const { createDialogs } = require("./dialogs");
 const { createDispatcher } = require("./ipc");
 
 // The Electron side: the window, its rules and the system features. What the application does is in app-api.js.
@@ -18,11 +21,19 @@ const LINKS = {
   project: "https://github.com/Artik-HP/Spark-for-ideas-Bot"
 };
 
+const WEB = { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, spellcheck: false };
+
 let window = null;
 let core = null;
+let desk = null;
+let quitting = false;
+// Events for the window that has not drawn itself yet: a reminder may be due at the very start.
+let waiting = [];
 
 protocol.registerSchemesAsPrivileged([{ scheme: "app", privileges: { standard: true, secure: true } }]);
-app.setAppUserModelId("io.github.artik-hp.spark-ideas");
+// Windows shows notifications of a known program only: the installed one is known by its shortcut, a run from the
+// sources by the path of Electron.
+app.setAppUserModelId(app.isPackaged ? "io.github.artik-hp.spark-ideas" : process.execPath);
 app.enableSandbox();
 
 // A run from the sources has its own data, so that an experiment never touches the ideas of the installed application.
@@ -74,39 +85,59 @@ function closeDoors() {
   });
 }
 
-const boundsFile = () => path.join(app.getPath("userData"), "window.json");
+// The size of the window and whether the person has been told about the tray.
+const windowFile = () => path.join(app.getPath("userData"), "window.json");
 
-function savedBounds() {
+function windowState() {
   try {
-    const { width, height } = JSON.parse(fs.readFileSync(boundsFile(), "utf8"));
+    const { width, height, trayExplained } = JSON.parse(fs.readFileSync(windowFile(), "utf8"));
 
-    return Number.isInteger(width) && Number.isInteger(height) ? { width, height } : {};
+    return { ...(Number.isInteger(width) && Number.isInteger(height) ? { width, height } : {}), trayExplained: trayExplained === true };
   } catch {
-    return {};
+    return { trayExplained: false };
   }
 }
 
+function keepWindowState(patch = {}) {
+  try {
+    const { width, height } = window.getNormalBounds();
+
+    fs.writeFileSync(windowFile(), JSON.stringify({ ...windowState(), width, height, ...patch }));
+  } catch { /* The size of the window is not worth an error. */ }
+}
+
 function createWindow() {
+  // A reminder that was due at the start may have opened it already.
+  if (window) return;
+
+  const { width = 1180, height = 780 } = windowState();
+
   window = new BrowserWindow({
-    width: 1180,
-    height: 780,
-    ...savedBounds(),
+    width,
+    height,
     minWidth: 860,
     minHeight: 560,
     show: false,
     title: app.getName(),
+    icon: desk.ICON,
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#11111c" : "#fbf7ef",
-    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, spellcheck: false }
+    webPreferences: WEB
   });
 
   window.once("ready-to-show", () => window.show());
-  window.on("close", () => {
-    try {
-      const { width, height } = window.getNormalBounds();
+  window.on("close", (event) => {
+    const { trayExplained } = windowState();
+    const stays = !quitting && core.actions["settings.get"].run({}).settings.closeToTray;
 
-      fs.writeFileSync(boundsFile(), JSON.stringify({ width, height }));
-    } catch { /* The size of the window is not worth an error. */ }
+    keepWindowState(stays ? { trayExplained: true } : {});
+    if (!stays) return;
+
+    event.preventDefault();
+    window.hide();
+    if (!trayExplained) desk.stayInTray();
   });
+  // Windows is shutting down: "will-quit" may not come.
+  window.on("session-end", closeCore);
   window.on("closed", () => { window = null; });
   window.webContents.on("context-menu", (event, { isEditable, selectionText }) => {
     const items = [
@@ -131,15 +162,21 @@ function showWindow() {
   window.focus();
 }
 
-function notify(event) {
-  window?.webContents.send("event", event);
+function sendToWindow(event) {
+  if (waiting) waiting.push(event);
+  else window?.webContents.send("event", event);
+}
 
-  if (!Notification.isSupported()) return;
+function open(target) {
+  showWindow();
+  if (target.screen) sendToWindow({ kind: "open", target });
+}
 
-  const notification = new Notification({ title: app.getName(), body: event.text });
+function closeCore() {
+  const closing = core;
 
-  notification.on("click", showWindow);
-  notification.show();
+  core = null;
+  closing?.close();
 }
 
 const cipher = {
@@ -154,6 +191,8 @@ function systemActions() {
     nativeTheme.themeSource = core.actions["settings.get"].run({}).settings.theme;
   };
   const update = core.actions["settings.update"];
+  const withDesk = (state) => ({ ...state, desk: desk.describe() });
+  const state = core.actions["app.state"];
 
   applyTheme();
 
@@ -162,8 +201,46 @@ function systemActions() {
       const result = update.run(patch);
 
       applyTheme();
-      return result;
+      desk.setHotkey(result.settings.hotkey);
+      return withDesk(result);
     } },
+    "app.state": { ...state, run: () => withDesk(state.run({})) },
+    // The window has drawn itself and listens.
+    "app.ready": { spec: {}, run: () => {
+      const events = waiting || [];
+
+      waiting = null;
+      events.forEach(sendToWindow);
+      return {};
+    } },
+    "app.show": { spec: { screen: { type: "enum", values: ["spark", "chat", "bank", "settings"], required: true }, id: { type: "string", max: 20 }, send: { type: "string", max: 300 } }, run: (target) => {
+      desk.hideQuick();
+      open(target);
+      return {};
+    } },
+    "app.quick": { spec: {}, run: () => {
+      desk.toggleQuick();
+      return {};
+    } },
+    "app.grow": { spec: {}, run: () => {
+      desk.growQuick();
+      return {};
+    } },
+    "app.quit": { spec: {}, run: () => {
+      setImmediate(() => app.quit());
+      return {};
+    } },
+    // Everything on this computer, the key and the settings included. The window has asked twice.
+    "app.erase": { spec: { sure: { type: "enum", values: ["удалить"], required: true } }, run: () => {
+      setImmediate(() => {
+        closeCore();
+        fs.rmSync(path.join(app.getPath("userData"), "data"), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        app.relaunch();
+        app.quit();
+      });
+      return {};
+    } },
+    ...createDialogs({ files: core.files, parent: () => window, testFile: app.isPackaged ? "" : app.commandLine.getSwitchValue("test-file") }),
     "app.link": { spec: { name: { type: "enum", values: Object.keys(LINKS), required: true } }, run: async ({ name }) => {
       await shell.openExternal(LINKS[name]);
       return {};
@@ -184,6 +261,15 @@ async function start() {
   Menu.setApplicationMenu(null);
   serveWindow();
   closeDoors();
+  desk = createDesk({
+    actions: { "reminders.add": { run: (args) => core.actions["reminders.add"].run(args) } },
+    url: `${ORIGIN}/`,
+    webPreferences: WEB,
+    open,
+    isWindowActive: () => Boolean(window?.isFocused()),
+    showInWindow: sendToWindow,
+    warn: (text) => logger.warn(text)
+  });
 
   core = await createApp({
     dataDir: path.join(app.getPath("userData"), "data"),
@@ -191,20 +277,26 @@ async function start() {
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     baseUrl: testServer(),
     version: app.getVersion(),
-    notify
+    notify: (event) => desk.notify(event)
   });
 
   const dispatch = createDispatcher({ ...core.actions, ...systemActions() });
 
-  ipcMain.handle("api", (event, name, args) => {
+  ipcMain.handle("api", async (event, name, args) => {
     const frame = event.senderFrame;
 
     if (!frame || frame !== event.sender.mainFrame || !frame.url.startsWith(`${ORIGIN}/`)) {
       return { ok: false, error: { code: "FORBIDDEN", message: "Запрос отклонён." } };
     }
 
-    return dispatch(name, args);
+    const result = await dispatch(name, args);
+
+    // What was asked or saved in the quick window appears in the main one.
+    if (desk.isQuick(event.sender) && result.ok && !name.startsWith("app.")) sendToWindow({ kind: "changed" });
+    return result;
   });
+  desk.start();
+  desk.setHotkey(core.actions["settings.get"].run({}).settings.hotkey);
   createWindow();
 }
 
@@ -213,11 +305,10 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", showWindow);
   app.on("window-all-closed", () => app.quit());
+  app.on("before-quit", () => { quitting = true; });
   app.on("will-quit", () => {
-    const closing = core;
-
-    core = null;
-    closing?.close();
+    desk?.stop();
+    closeCore();
   });
   start().catch((error) => {
     // The sentence names the reason when the core knows one; never a stack.

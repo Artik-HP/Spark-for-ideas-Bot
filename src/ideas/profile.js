@@ -43,6 +43,21 @@ function read(data, key) {
   return { frame: cleanFrame(saved?.frame), taste: { ...emptyTaste(), ...(saved?.taste || {}) } };
 }
 
+// A taste from a file: numbers only, known tags and shapes only. The file may have been edited by hand.
+function cleanTaste(raw) {
+  const scores = (group, allowed) => Object.fromEntries(Object.entries(group && typeof group === "object" ? group : {})
+    .filter(([name, score]) => allowed(name) && Number.isInteger(score) && score !== 0)
+    .slice(0, LIMITS.values)
+    .map(([name, score]) => [name, clamp(score)]));
+
+  return {
+    tags: scores(raw?.tags, (name) => Object.hasOwn(TAG_NAMES, name)),
+    shapes: scores(raw?.shapes, (name) => SPARK_SHAPES.some((shape) => shape.name === name)),
+    values: scores(raw?.values, (name) => tagsOf(name).size > 0),
+    signals: Number.isSafeInteger(raw?.signals) && raw.signals > 0 ? raw.signals : 0
+  };
+}
+
 function write(data, key, profile) {
   if (!Object.keys(profile.frame).length && !profile.taste.signals) {
     delete data.profiles[key];
@@ -148,6 +163,11 @@ function createProfiles({ store = getStore, exploreEvery = EXPLORE_EVERY, draws 
     }),
     clearFrame: (chatId, userId) => change(chatId, userId, (profile) => {
       profile.frame = {};
+    }),
+    // From a file of /export (src/transfer.js): fills only what the person has not set or taught here.
+    restore: (chatId, userId, saved) => change(chatId, userId, (profile) => {
+      if (!Object.keys(profile.frame).length) profile.frame = cleanFrame(saved?.frame);
+      if (!profile.taste.signals) profile.taste = cleanTaste(saved?.taste);
     }),
     resetTaste: (chatId, userId) => change(chatId, userId, (profile) => {
       profile.taste = emptyTaste();

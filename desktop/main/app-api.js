@@ -66,8 +66,12 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
   core.lifecycle.resetModules();
   core.lifecycle.registerModule("chatMemory", core.memory.lifecycleHooks);
   core.lifecycle.registerModule("sparkHistory", { forgetChat: (chatId) => core.history.forget(chatId) });
+  // The names are those of the bot (src/bot.js): they are the sections of the /export file.
   core.lifecycle.registerModule("facts", core.tools.lifecycleHooks);
+  core.lifecycle.registerModule("ideaBank", { exportData: ({ userId }) => bank.exportFor(store, userId) });
   core.lifecycle.registerModule("sparkProfile", core.profile.lifecycleHooks);
+  core.lifecycle.registerModule("reminders", core.reminders.lifecycleHooks);
+  core.lifecycle.registerModule("dailySpark", core.reminders.dailyHooks);
 
   const writer = core.deferred.createDeferredWriter({ store });
 
@@ -80,8 +84,20 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
 
   const reminders = core.reminders.startReminderScheduler({
     store,
-    send: async (chatId, message) => notify({ kind: "reminder", text: message }),
-    isAllowed: async () => true
+    send: async (chatId, message, item) => notify({ kind: "reminder", text: message, reminder: { text: item.text, idea: item.ideaId || null } }),
+    isAllowed: async () => true,
+    deliverDaily: async () => {
+      const card = drawSpark({});
+      const forgotten = bank.forgottenFor(store, ME, ME);
+
+      notify({
+        kind: "daily",
+        code: card.code,
+        text: card.ingredients.map(({ value }) => value).join(" · "),
+        forgotten: forgotten && { id: forgotten.id, title: forgotten.title, days: forgotten.days }
+      });
+      if (forgotten) bank.markRevisitedFor(store, ME, ME, forgotten.id);
+    }
   });
 
   // ---------------------------------------------------------------- answers of the model
@@ -285,6 +301,86 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     return ask(() => requests.projectRequest(ideaOf(id), part, frameLine()), () => core.local.localProject(ideaOf(id), part, frameOf()));
   }
 
+  // ---------------------------------------------------------------- reminders and the daily spark
+
+  const REMINDER_REFUSALS = {
+    time_is_in_the_past_or_too_soon: "Это время уже прошло или наступит через несколько секунд.",
+    too_far_ahead: "Напоминание можно поставить не дальше чем на год.",
+    too_many_reminders: "Больше напоминаний не поместится: удали ненужные."
+  };
+
+  function addReminder({ text: about, minutes, at, idea }) {
+    assertNoSecret(about);
+
+    // The idea may have been deleted since the notification: then it is a plain reminder.
+    const ideaId = idea && bank.getFor(store, ME, ME, idea) ? idea : null;
+    const result = store.change((data) => core.reminders.scheduleReminder(data,
+      { chatId: ME, userId: ME, name: settings.get().name, isGroup: false, now: Date.now }, { text: about, in_minutes: minutes, at, ideaId }));
+
+    if (!result.ok) throw new AppError("REMINDER_REFUSED", REMINDER_REFUSALS[result.error] || "Не получилось поставить напоминание.");
+    return { id: result.id, at: Date.parse(result.dueAtUtc) };
+  }
+
+  function describeReminders() {
+    const titles = new Map(bank.listFor(store, ME, ME, { limit: bank.IDEA_LIMITS.perScope }).ideas.map(({ id: code, title }) => [code, title]));
+    const daily = core.reminders.dailyOf(store, ME);
+
+    return {
+      list: core.reminders.listReminders(store, ME, ME).map(({ id: code, dueAt, text: about, ideaId }) => ({ id: code, at: dueAt, text: about, idea: ideaId ? { id: ideaId, title: titles.get(ideaId) || "" } : null })),
+      daily: daily ? { time: daily.time, next: daily.nextAt } : null
+    };
+  }
+
+  // ---------------------------------------------------------------- files
+
+  const IMPORT_REFUSALS = {
+    not_json: "Это не файл выгрузки: он не читается как JSON.",
+    not_an_export: "В этом файле нет данных бота или приложения.",
+    unknown_version: "Файл сделан более новой версией. Обнови приложение.",
+    file_too_large: "Файл слишком большой для выгрузки."
+  };
+
+  // What the main process writes to a file or has read from one. The window never sees a path.
+  const transfer = {
+    async data() {
+      const { data, failed } = await core.lifecycle.exportData({ userId: ME });
+
+      if (failed.length) throw new AppError("EXPORT_FAILED", "Часть данных не прочиталась, файл не создан. Попробуй ещё раз.");
+
+      return {
+        name: `my-data-${cards.dateStamp()}.json`,
+        content: core.redact(JSON.stringify({ version: core.transfer.VERSION, exportedAt: new Date().toISOString(), userId: ME, ...data }, null, 2))
+      };
+    },
+    bank() {
+      const { ideas } = bank.listFor(store, ME, ME, { limit: bank.IDEA_LIMITS.perScope });
+
+      if (!ideas.length) throw new AppError("EMPTY", "В банке пока нет идей.");
+      return { name: `ideas-${cards.dateStamp()}.md`, content: core.redact(cards.renderIdeasMarkdown(ideas, cards.dateStamp())) };
+    },
+    // `apply: false` counts on a copy of the data and changes nothing.
+    import(content, { apply = false } = {}) {
+      const parsed = core.transfer.parseExport(content);
+
+      if (!parsed.ok) throw new AppError("BAD_FILE", IMPORT_REFUSALS[parsed.error]);
+
+      const { file: found } = parsed;
+      const who = { chatId: ME, userId: ME, name: settings.get().name };
+      const merge = (data) => core.transfer.mergeExport(data, who, found, Date.now());
+      const report = apply ? store.change(merge) : merge(store.view((data) => data));
+      const profile = found.profiles.find(({ frame, taste }) => Object.keys(frame || {}).length || taste?.signals);
+      const own = tastes.get(ME, ME);
+
+      report.frame = Boolean(profile) && !Object.keys(own.frame).length && Object.keys(profile.frame || {}).length > 0;
+      report.taste = Boolean(profile) && !own.taste.signals && Boolean(profile.taste?.signals);
+      report.daily = /^([01]\d|2[0-3]):[0-5]\d$/.test(found.daily?.time) && !core.reminders.dailyOf(store, ME) ? found.daily.time : null;
+
+      if (apply && (report.frame || report.taste)) tastes.restore(ME, ME, profile);
+      if (apply && report.daily) core.reminders.setDaily(store, { chatId: ME, userId: ME, time: report.daily, timeZone: config.BOT_TIMEZONE }, Date.now());
+      return report;
+    }
+  };
+
   // ---------------------------------------------------------------- talk
 
   // The requests the application writes for the person ("🎲 Искра для идеи…") are part of the talk, but the window shows
@@ -484,6 +580,22 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
       run: workOnIdea
     },
 
+    "reminders.list": { spec: none, run: describeReminders },
+    "reminders.add": {
+      spec: { text: { type: "string", min: 1, max: 200, required: true }, minutes: { type: "int", min: 1, max: 525600 }, at: { type: "string", max: 40 }, idea: { ...id, required: false } },
+      run: addReminder
+    },
+    "reminders.cancel": { spec: { id }, run: ({ id: wanted }) => ({ cancelled: core.reminders.cancelReminders(store, ME, ME, wanted) }) },
+    // The daily spark: "HH:MM", or empty to switch it off.
+    "daily.set": {
+      spec: { time: { type: "custom", required: true, parse: (raw) => (raw === "" || /^([01]\d|2[0-3]):[0-5]\d$/.test(raw) ? { ok: true, value: raw } : { ok: false, error: "time must be HH:MM" }) } },
+      run({ time }) {
+        if (time) core.reminders.setDaily(store, { chatId: ME, userId: ME, time, timeZone: config.BOT_TIMEZONE }, Date.now());
+        else core.reminders.cancelDaily(store, ME);
+        return describeReminders();
+      }
+    },
+
     "profile.get": { spec: none, run: describeProfile },
     "profile.frame": {
       spec: { time: frameRule("time"), budget: frameRule("budget"), platform: frameRule("platform"), format: frameRule("format"), skills: { type: "string", min: 0, max: 200 } },
@@ -549,6 +661,9 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
 
   return {
     actions,
+    files: transfer,
+    // Delivers what is due now; the scheduler does the same by its timer.
+    tick: reminders.tick,
     // Everything on disk, files released: called once, when the application quits.
     close() {
       current?.cancel();

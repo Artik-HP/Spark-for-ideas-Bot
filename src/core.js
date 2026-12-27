@@ -25,6 +25,7 @@ module.exports = {
   lifecycle: require("./lifecycle"),
   session: require("./session"),
   reminders: require("./companion/reminders"),
+  transfer: require("./transfer"),
   rng: require("./companion/rules").systemRng,
 
   bank: require("./ideas/bank"),

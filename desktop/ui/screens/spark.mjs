@@ -150,7 +150,12 @@ export function createSparkScreen() {
 
   return {
     node,
-    async show({ wanted } = {}) {
+    async show({ wanted, code } = {}) {
+      if (code) {
+        ways.set("random");
+        open("random");
+        show(await call("spark.open", { code }));
+      }
       if (wanted === "challenge") {
         ways.set("challenge");
         open("challenge");
