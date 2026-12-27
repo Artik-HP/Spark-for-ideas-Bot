@@ -63,3 +63,16 @@ test("кандидаты по хаосу: при «безумно» отбора
 
   assert.equal(profileFor(modeById("crazy"), 3).candidates, 1);
 });
+
+test("каталог: нет дубликатов без учёта регистра, «ё» и знаков препинания", () => {
+  const normalize = (value) => value.toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9]+/g, " ").trim();
+
+  for (const [name, list] of [...Object.entries(SPARK_POOLS), ...Object.entries(MODE_POOLS)]) {
+    const seen = new Map();
+
+    for (const value of list) {
+      assert.ok(!seen.has(normalize(value)), `${name}: «${value}» повторяет «${seen.get(normalize(value))}»`);
+      seen.set(normalize(value), value);
+    }
+  }
+});
