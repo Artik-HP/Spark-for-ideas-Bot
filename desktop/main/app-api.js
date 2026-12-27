@@ -52,7 +52,7 @@ const recording = {
 };
 const ABOUT_PICTURE = "Что на изображении? Опиши важные детали и ответь по сути.";
 
-async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version = "", notify = () => {} }) {
+async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version = "", coreVersion = "", notify = () => {} }) {
   const file = (name) => path.join(dataDir, name);
 
   files.makeParent(file("settings.json"));
@@ -507,6 +507,8 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     return { settings: values, key: keys.describe(), model: model || { id: values.model }, timeZone: config.BOT_TIMEZONE || "UTC", version, dataDir };
   }
 
+  // The catalogue has no number of its own: its size is what changes from version to version.
+  const catalogSize = Object.values(core.sparkCode.LIVE_POOLS).reduce((sum, values) => sum + values.length, 0);
   const none = {};
   const code = { type: "string", max: 80, required: true };
   const id = { type: "string", max: 20, required: true };
@@ -523,6 +525,7 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     ...lab.actions,
     "app.state": { spec: none, run: () => ({
       ...describeSettings(),
+      about: { version, core: coreVersion, values: catalogSize, techniques: core.catalog.TECHNIQUES.length },
       persona: core.persona.resolvePersona(core.memory.getUserMemory(ME)),
       personas: core.persona.PERSONAS.map((name) => ({ id: name, label: core.persona.personaLabel(name) })),
       modes: modes.SPARK_MODES.map(({ id: name, emoji, label, description, chaos, ai }) => ({ id: name, emoji, label, description, chaos, ai })),

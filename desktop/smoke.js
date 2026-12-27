@@ -2,9 +2,8 @@
 // is a fake on this computer. `node smoke.js <folder>` also leaves a picture of every screen there.
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
-const { startWindow, until } = require("./driver");
+const { launch, pagesOf, relaunched, startWindow, until } = require("./driver");
 const { TEST_OPENROUTER_KEY, reply } = require("../tests/helpers/fakeOpenRouter");
 
 const shots = process.argv[2] ? path.resolve(process.argv[2]) : "";
@@ -23,12 +22,7 @@ const TOOL = { kind: "html", code: "<!DOCTYPE html>\n<html lang=\"ru\"><body><h1
 const showIdeas = () => ({ status: 200, body: { choices: [{ message: { role: "assistant", content: "", tool_calls: [{ id: "call_1", type: "function", function: { name: "ideas_present", arguments: JSON.stringify({ intro: "Вот что вышло из этой искры.", ideas: IDEAS }) } }] } }], usage: { total_tokens: 900, cost: 0.0021 } } });
 
 async function main() {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "spark-smoke-"));
-
-  // The hint about the tray has been seen: a check must not raise a notification on this computer.
-  fs.writeFileSync(path.join(folder, "window.json"), JSON.stringify({ trayExplained: true }));
-
-  let window = await startWindow({ profile: folder });
+  let window = await startWindow();
   const { or, profile } = window;
   const shot = async (name) => (shots ? window.screenshot(path.join(shots, `${name}.png`)) : null);
 
@@ -239,6 +233,33 @@ async function main() {
     await window.press("Библиотека запахов", ".bank-list");
     assert.deepEqual(window.problems, []);
     say("перезапуск: ключ, модель и банк на месте");
+
+    // The quick window has been opened and hidden: closing the main one must still end the program.
+    await window.run("await window.spark.call('settings.update', { closeToTray: false }); await window.spark.call('app.quick')");
+    await window.openPage("quick.html");
+    await window.run("await window.spark.call('app.quick'); window.close()").catch(() => {});
+    assert.equal(await Promise.race([window.exited, window.wait(5000).then(() => "работает")]), 0, "крестик без трея завершает программу");
+    say("крестик: без трея приложение закрывается целиком");
+
+    const running = launch({ profile, args: ["--autostart", `--openrouter-url=${or.baseUrl}`] });
+
+    await pagesOf(profile);
+    await window.wait(1500);
+    assert.deepEqual(await pagesOf(profile), [], "при запуске вместе с Windows окна нет");
+    await launch({ profile, second: true, args: ["--autostart"] }).exited;
+    assert.deepEqual(await pagesOf(profile), [], "повторный автозапуск ничего не открывает");
+    await launch({ profile, second: true }).exited;
+    window = await startWindow({ profile, or, running });
+    await window.until("document.querySelector('.slot')", "окно открылось из трея");
+    assert.deepEqual(window.problems, []);
+    say("автозапуск: приложение ждёт в трее, второй запуск открывает окно");
+
+    const erase = () => window.run("window.spark.call('app.erase', { sure: 'удалить' })").catch(() => {});
+
+    window = await startWindow({ profile, or, running: await relaunched(profile, erase) });
+    await window.until("document.querySelector('#status').innerText.includes('Модель не подключена')", "окно открылось заново");
+    assert.equal(await window.run("return (await window.spark.call('bank.list', {})).value.ideas.length"), 0);
+    say("удаление данных: приложение открылось заново и пустым");
   } catch (error) {
     // The window may be gone: the first error is the one to tell about.
     await shot("failure").catch(() => {});

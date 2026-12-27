@@ -1,7 +1,7 @@
 {
   "name": "spark-ideas-desktop",
   "productName": "Генератор идей",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Генератор идей для Windows: искры, банк идей и чат с моделью OpenRouter",
   "main": "dist/main.js",
   "private": true,
@@ -10,7 +10,8 @@
   "type": "commonjs",
   "scripts": {
     "bundle": "node build.js",
-    "dev": "node build.js && electron ."
+    "dev": "node build.js && electron .",
+    "build": "node build.js && electron-builder --win --publish never"
   },
   "devDependencies": {
     "electron": "45.8.2",
@@ -20,5 +21,6 @@
   "overrides": {
     "tar": "^8.2.2",
     "semver": "^7.8.6"
-  }
+  },
+  "homepage": "https://github.com/Artik-HP/Spark-for-ideas-Bot"
 }

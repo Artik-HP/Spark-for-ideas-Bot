@@ -1,8 +1,11 @@
+const { spawn } = require("child_process");
 const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, protocol, safeStorage, session, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const logger = require("../../src/utils/logger");
+const { version: coreVersion } = require("../../package.json");
 const { createApp } = require("./app-api");
+const { FLAG, createAutostart } = require("./autostart");
 const { createDesk } = require("./desk");
 const { createDialogs } = require("./dialogs");
 const { createDispatcher } = require("./ipc");
@@ -32,19 +35,28 @@ let shot = null;
 const MIC_MS = 5000;
 let micUntil = 0;
 let quitting = false;
+// Windows has started the application at login: it waits in the tray until somebody opens it.
+let inTray = app.commandLine.hasSwitch(FLAG.slice(2));
 // Events for the window that has not drawn itself yet: a reminder may be due at the very start.
 let waiting = [];
 
 protocol.registerSchemesAsPrivileged([{ scheme: "app", privileges: { standard: true, secure: true } }]);
-// Windows shows notifications of a known program only: the installed one is known by its shortcut, a run from the
-// sources by the path of Electron.
-app.setAppUserModelId(app.isPackaged ? "io.github.artik-hp.spark-ideas" : process.execPath);
+// The installer leaves its uninstaller next to the program: a portable file, a build folder and the sources have none.
+const installed = app.isPackaged && fs.existsSync(path.join(path.dirname(process.execPath), `Uninstall ${path.basename(process.execPath)}`));
+
+// Windows knows the notifications of a program by these two; installer.nsh removes what is registered under the second.
+if (installed) {
+  app.setAppUserModelId("io.github.artik-hp.spark-ideas");
+  app.setToastActivatorCLSID("{8E079982-27F2-42B3-862F-8CB8F8FDBD56}");
+}
 app.enableSandbox();
 
 // A run from the sources has its own data, so that an experiment never touches the ideas of the installed application.
 if (!app.isPackaged && !app.commandLine.hasSwitch("user-data-dir")) {
   app.setPath("userData", `${app.getPath("userData")} (dev)`);
 }
+
+const autostart = createAutostart({ app, installed });
 
 // For checks from the sources only: a fake OpenRouter on this computer.
 function testServer() {
@@ -147,7 +159,11 @@ function createWindow() {
   });
   // Windows is shutting down: "will-quit" may not come.
   window.on("session-end", closeCore);
-  window.on("closed", () => { window = null; });
+  window.on("closed", () => {
+    window = null;
+    // The hidden quick window would keep the application running.
+    if (!quitting) app.quit();
+  });
   window.webContents.on("context-menu", (event, { isEditable, selectionText }) => {
     const items = [
       ...(isEditable ? [{ role: "cut", label: "Вырезать" }] : []),
@@ -195,12 +211,31 @@ const cipher = {
 };
 
 // Actions that need the system and not the core.
+function restart() {
+  // Without the flag of the automatic start: the person waits for a window.
+  const args = process.argv.slice(1).filter((arg) => arg !== FLAG);
+  // Set by the portable file for the program it has unpacked.
+  const file = app.isPackaged && !installed && process.env.PORTABLE_EXECUTABLE_FILE;
+
+  if (file) {
+    // The restart of Electron would run from the temporary folder, which is deleted as soon as this process ends.
+    app.releaseSingleInstanceLock();
+    spawn(file, args, { cwd: path.dirname(file), detached: true, stdio: "ignore" })
+      .on("error", (error) => logger.warn("The application did not start again:", error))
+      .unref();
+  } else {
+    app.relaunch({ args });
+  }
+
+  app.quit();
+}
+
 function systemActions() {
   const applyTheme = () => {
     nativeTheme.themeSource = core.actions["settings.get"].run({}).settings.theme;
   };
   const update = core.actions["settings.update"];
-  const withDesk = (state) => ({ ...state, desk: desk.describe() });
+  const withDesk = (state) => ({ ...state, desk: { ...desk.describe(), autostart: autostart.describe() } });
   const state = core.actions["app.state"];
 
   applyTheme();
@@ -225,6 +260,10 @@ function systemActions() {
     "app.show": { spec: { screen: { type: "enum", values: ["spark", "chat", "bank", "settings"], required: true }, id: { type: "string", max: 20 }, send: { type: "string", max: 300 } }, run: (target) => {
       desk.hideQuick();
       open(target);
+      return {};
+    } },
+    "app.autostart": { spec: { on: { type: "bool", required: true } }, run: ({ on }) => {
+      autostart.set(on);
       return {};
     } },
     "app.quick": { spec: {}, run: () => {
@@ -254,9 +293,9 @@ function systemActions() {
     "app.erase": { spec: { sure: { type: "enum", values: ["удалить"], required: true } }, run: () => {
       setImmediate(() => {
         closeCore();
+        autostart.set(false);
         fs.rmSync(path.join(app.getPath("userData"), "data"), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-        app.relaunch();
-        app.quit();
+        restart();
       });
       return {};
     } },
@@ -305,6 +344,7 @@ async function start() {
     }
   });
   desk = createDesk({
+    installed,
     actions: { "reminders.add": { run: (args) => core.actions["reminders.add"].run(args) } },
     takeShot: () => shot.start().catch((error) => logger.warn("The screen was not captured:", error)),
     url: `${ORIGIN}/`,
@@ -321,6 +361,7 @@ async function start() {
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     baseUrl: testServer(),
     version: app.getVersion(),
+    coreVersion,
     notify: (event) => desk.notify(event)
   });
 
@@ -341,13 +382,19 @@ async function start() {
   });
   desk.start();
   desk.setHotkey(core.actions["settings.get"].run({}).settings.hotkey);
-  createWindow();
+  if (!inTray) createWindow();
 }
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", showWindow);
+  app.on("second-instance", (event, argv) => {
+    if (argv.includes(FLAG)) return;
+
+    // Still starting: the window opens as soon as there is something to show.
+    if (core) showWindow();
+    else inTray = false;
+  });
   app.on("window-all-closed", () => app.quit());
   app.on("before-quit", () => { quitting = true; });
   app.on("will-quit", () => {

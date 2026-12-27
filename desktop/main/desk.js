@@ -10,13 +10,16 @@ const SNOOZE_MINUTES = 15;
 const QUICK = { width: 640, height: 184 };
 const QUICK_TALL = 480;
 
-function createDesk({ actions, takeShot, url, webPreferences, open, isWindowActive, showInWindow, warn }) {
+function createDesk({ installed, actions, takeShot, url, webPreferences, open, isWindowActive, showInWindow, warn }) {
   // Electron forgets a notification nobody holds, and its buttons stop working.
   const shown = new Set();
   let tray = null;
   let quick = null;
   let hotkey = "";
   let hotkeyWorks = false;
+  // The hint over the icon in the tray: what a click on it does, and one that came before the icon.
+  let onballoon = null;
+  let early = null;
 
   function hideQuick() {
     if (!quick?.isVisible()) return false;
@@ -79,7 +82,24 @@ function createDesk({ actions, takeShot, url, webPreferences, open, isWindowActi
     drawMenu();
   }
 
+  function balloon(hint) {
+    if (!tray) {
+      early = hint;
+      return;
+    }
+
+    onballoon = hint.onclick;
+    tray.displayBalloon({ title: hint.title, content: hint.body, icon: ICON });
+  }
+
   function present({ title, body, buttons = [], onclick, fallback }) {
+    // For a notification Electron puts a shortcut to the running program into the Start menu. Only the installed one may
+    // have it: from a portable file it would lead to a temporary folder.
+    if (!installed) {
+      balloon({ title, body, onclick });
+      return;
+    }
+
     if (!Notification.isSupported()) {
       fallback();
       return;
@@ -124,6 +144,9 @@ function createDesk({ actions, takeShot, url, webPreferences, open, isWindowActi
     if (event.kind === "reminder") {
       const { reminder } = event;
       const target = reminder.idea ? { screen: "bank", id: reminder.idea } : { screen: "reminders" };
+
+      // The hint over the tray icon has no buttons and goes away by itself: the reminder also waits in the window.
+      if (!installed) inWindow();
 
       present({
         title: "Напоминание",
@@ -173,7 +196,9 @@ function createDesk({ actions, takeShot, url, webPreferences, open, isWindowActi
       tray = new Tray(ICON);
       tray.setToolTip(app.getName());
       tray.on("click", () => open({}));
+      tray.on("balloon-click", () => onballoon?.());
       drawMenu();
+      if (early) balloon(early);
     },
     stop() {
       globalShortcut.unregisterAll();

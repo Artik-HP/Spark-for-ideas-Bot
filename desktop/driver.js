@@ -1,5 +1,5 @@
 // Starts the built application the way a person does, but with an empty profile and a fake OpenRouter, and drives its
-// window over the DevTools protocol. Used by smoke.js; needs nothing besides Electron.
+// window over the DevTools protocol. Used by smoke.js and verify.js; needs nothing besides Electron.
 const { spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
@@ -20,11 +20,37 @@ async function until(check, what, timeoutMs = 15000) {
   }
 }
 
-async function connect(profile, address) {
-  // Chromium writes the port it has chosen into the profile.
-  const portFile = path.join(profile, "DevToolsActivePort");
-  const port = await until(() => fs.existsSync(portFile) && fs.readFileSync(portFile, "utf8").split("\n")[0], "порт отладки");
-  const page = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(({ url }) => url === `app://spark/${address}`), "окно");
+// Chromium writes the port it has chosen into the profile.
+function readPort(profile) {
+  const file = path.join(profile, "DevToolsActivePort");
+
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+}
+
+const listPages = async (port) => (await fetch(`http://127.0.0.1:${port.split("\n")[0]}/json/list`)).json();
+const pagesOf = async (profile, patience) => listPages(await until(() => readPort(profile), "порт отладки", patience));
+
+// The program starts itself again after `act`. Nobody here is the parent of the new process: it has ended when its port
+// is silent.
+async function relaunched(profile, act, patience) {
+  const old = readPort(profile);
+
+  await act();
+
+  const port = await until(() => {
+    const now = readPort(profile);
+
+    return now !== old && now;
+  }, "перезапуск", patience);
+  const ended = () => listPages(port).then(() => false, () => true);
+
+  return { child: { kill: () => {} }, exited: until(ended, "выход", 120000).then(() => 0) };
+}
+
+async function connect(profile, address, patience) {
+  await pagesOf(profile, patience);
+
+  const page = await until(async () => (await pagesOf(profile)).find(({ url }) => url === `app://spark/${address}`), "окно");
   const socket = new WebSocket(page.webSocketDebuggerUrl);
   const pending = new Map();
   const problems = [];
@@ -104,21 +130,39 @@ function drive({ send, problems }) {
   };
 }
 
-async function startWindow({ profile = fs.mkdtempSync(path.join(os.tmpdir(), "spark-smoke-")), or } = {}) {
-  const openRouter = or || await new FakeOpenRouter().start();
-
-  fs.rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
-
-  // Stands in for the choice in the file dialogs of Windows.
-  const file = path.join(profile, "exchange.json");
-  const env = { ...process.env };
+// `exe` is a built program; without it the sources are started. A `second` start only knocks at the running one.
+function launch({ profile, exe, args = [], env = process.env, second = false }) {
+  const clean = { ...env };
 
   // Set by editors built on Electron: with it the binary is plain Node.
-  delete env.ELECTRON_RUN_AS_NODE;
+  if (!exe) delete clean.ELECTRON_RUN_AS_NODE;
+  if (!second) fs.rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
 
-  const child = spawn(require("electron"), [__dirname, `--user-data-dir=${profile}`, "--remote-debugging-port=0", `--openrouter-url=${openRouter.baseUrl}`, `--test-file=${file}`, "--use-fake-device-for-media-stream"], { stdio: "ignore", env });
-  const exited = new Promise((resolve) => { child.once("exit", resolve); });
-  const connection = await connect(profile, "").catch((error) => {
+  const child = spawn(exe || require("electron"), [...(exe ? [] : [__dirname]), `--user-data-dir=${profile}`, ...(second ? [] : ["--remote-debugging-port=0"]), ...args], { stdio: "ignore", env: clean });
+  const exited = new Promise((resolve, reject) => {
+    child.once("exit", resolve);
+    child.once("error", reject);
+  });
+
+  return { child, exited };
+}
+
+const newProfile = () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "spark-smoke-"));
+
+  // The hint about the tray has been seen: a check must not raise a notification on this computer.
+  fs.writeFileSync(path.join(profile, "window.json"), JSON.stringify({ trayExplained: true }));
+  return profile;
+};
+
+// `running` is a process that is already there and has just been asked for its window.
+async function startWindow({ profile = newProfile(), or, exe, args = [], env, running, patience } = {}) {
+  const openRouter = or || await new FakeOpenRouter().start();
+  // Stands in for the choice in the file dialogs of Windows.
+  const file = path.join(profile, "exchange.json");
+  const testing = exe ? [] : [`--openrouter-url=${openRouter.baseUrl}`, `--test-file=${file}`, "--use-fake-device-for-media-stream"];
+  const { child, exited } = running || launch({ profile, exe, env, args: [...testing, ...args] });
+  const connection = await connect(profile, "", patience).catch((error) => {
     child.kill();
     throw error;
   });
@@ -130,6 +174,7 @@ async function startWindow({ profile = fs.mkdtempSync(path.join(os.tmpdir(), "sp
     or: openRouter,
     profile,
     file,
+    exited,
     // Another window of the same application, by its page.
     openPage: async (address) => drive(await connect(profile, address)),
     // Leaves like "Выход" of the tray does and waits for the process to write everything down.
@@ -150,4 +195,4 @@ async function startWindow({ profile = fs.mkdtempSync(path.join(os.tmpdir(), "sp
   };
 }
 
-module.exports = { startWindow, until };
+module.exports = { launch, newProfile, pagesOf, relaunched, startWindow, until };

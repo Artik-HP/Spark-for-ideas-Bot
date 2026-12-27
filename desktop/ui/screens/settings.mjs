@@ -219,12 +219,33 @@ function createDeskSection() {
   } });
   const tray = h("input", { type: "checkbox", checked: settings.closeToTray, onchange: () => save({ closeToTray: tray.checked }) });
 
+  // Windows itself knows whether it starts the application, so every look at the settings asks it again.
+  const autostart = h("input", { type: "checkbox", onchange: () => attempt(async () => {
+    const wanted = autostart.checked;
+
+    await call("app.autostart", { on: wanted }).finally(refreshState);
+    if (autostart.checked === wanted) toast(wanted ? "Буду запускаться вместе с Windows." : "Автозапуск выключен.");
+    else toast("Windows не дала изменить автозапуск. Проверь «Параметры» → «Приложения» → «Автозагрузка».", { problem: true });
+  }) });
+  const why = h("p", { class: "hint" });
+  const describeAutostart = () => {
+    const { available, on: started } = shared.state.desk.autostart;
+
+    autostart.checked = started;
+    autostart.disabled = !available;
+    why.textContent = available ? "Приложение откроется без окна, сразу в трее." : "Автозапуск есть только в установленной версии.";
+  };
+
   on("state", describe);
+  on("state", describeAutostart);
   describe();
+  describeAutostart();
   return h("section", { class: "stack" }, h("h2", {}, "Быстрое окно и трей"),
     h("div", { class: "inline-form" }, field("Горячая клавиша", input), button("Выключить", () => save({ hotkey: "" }), { kind: "ghost" }), button("Открыть окно", () => attempt(() => call("app.quick")), { kind: "ghost" })),
     note,
-    h("label", { class: "check" }, tray, "Крестик сворачивает в трей: напоминания и искра дня продолжают приходить"));
+    h("label", { class: "check" }, tray, "Крестик сворачивает в трей: напоминания и искра дня продолжают приходить"),
+    h("label", { class: "check" }, autostart, "Запускать вместе с Windows"),
+    why);
 }
 
 const counted = (label, { added, known, noRoom, skipped, past = 0 }) => (added || known || noRoom || skipped || past
@@ -264,7 +285,16 @@ function createDataSection() {
     h("p", { class: "hint" }, "Идеи, разговор и настройки лежат только на этом компьютере. В OpenRouter уходит лишь то, что ты спрашиваешь у модели."),
     h("div", { class: "row" }, button("Сохранить всё в файл", () => save("data")), button("Банк идей для чтения", () => save("bank")), button("Добавить из файла", load)),
     h("p", { class: "hint" }, "Подходит и файл, который бот присылает по команде /export. Разговора, картинок и ключа в файле нет."),
-    h("div", { class: "row" }, button("Открыть папку", () => attempt(() => call("app.folder")), { kind: "ghost" }), button("Удалить все данные", erase, { kind: "ghost danger-text" }), h("span", { class: "spacer" }), link("Исходный код", "project"), h("span", { class: "hint" }, `Версия ${shared.state.version}`)));
+    h("div", { class: "row" }, button("Открыть папку", () => attempt(() => call("app.folder")), { kind: "ghost" }), button("Удалить все данные", erase, { kind: "ghost danger-text" })));
+}
+
+function createAboutSection() {
+  const { version, core, values, techniques } = shared.state.about;
+
+  return h("section", { class: "stack about" }, h("h2", {}, "О программе"),
+    h("p", {}, `Генератор идей ${version}`),
+    h("p", { class: "hint" }, `Общее ядро с Telegram-ботом: ${core}. Каталог искр: значений ${values}, приёмов ${techniques}.`),
+    h("p", { class: "hint" }, "Приложение не собирает статистику и само не обновляется. Новые версии и ", link("исходный код", "project"), " лежат на GitHub."));
 }
 
 export function createSettingsScreen() {
@@ -274,8 +304,9 @@ export function createSettingsScreen() {
 
   return {
     node: h("div", { class: "page" }, h("header", { class: "page-head" }, h("h1", {}, "Настройки")),
-      createKeySection(), model.node, createOtherSection(), createDeskSection(), usage.node, createDataSection()),
+      createKeySection(), model.node, createOtherSection(), createDeskSection(), usage.node, createDataSection(), createAboutSection()),
     async show() {
+      await refreshState();
       await usage.load();
       if (!loaded) {
         loaded = true;

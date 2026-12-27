@@ -374,3 +374,15 @@ test("напоминание, поставленное моделью, прих�
     await next.stop();
   }
 });
+
+test("«О программе»: версии приложения и ядра, размер каталога искр", async () => {
+  await withApp({ key: "" }, async ({ call }) => {
+    const { about } = await call("app.state", {});
+    const { TECHNIQUES, SPARK_POOLS } = require("../../src/ideas/catalog");
+
+    assert.equal(about.version, "test");
+    assert.equal(about.core, "1.2.3");
+    assert.equal(about.techniques, TECHNIQUES.length);
+    assert.ok(about.values >= Object.values(SPARK_POOLS).flat().length);
+  });
+});

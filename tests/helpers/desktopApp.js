@@ -30,7 +30,7 @@ async function startApp({ dataDir, key = TEST_OPENROUTER_KEY, cipher = createCip
 
   const { createApp } = require("../../desktop/main/app-api");
   const { createDispatcher } = require("../../desktop/main/ipc");
-  const app = await createApp({ dataDir: dir, cipher, timeZone: "Europe/Kyiv", baseUrl: openRouter.baseUrl, version: "test", notify: (event) => notified.push(event) });
+  const app = await createApp({ dataDir: dir, cipher, timeZone: "Europe/Kyiv", baseUrl: openRouter.baseUrl, version: "test", coreVersion: "1.2.3", notify: (event) => notified.push(event) });
   const dispatch = createDispatcher(app.actions);
 
   require("../../src/utils/logger").configure({ LOG_LEVEL: "silent" });

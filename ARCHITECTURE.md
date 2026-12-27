@@ -93,6 +93,8 @@ Telegram → polling → bot.on("message")
 
 `tests/unit` — функции без сети; `tests/integration` — настоящий процесс бота против `tests/helpers/fakeTelegram.js` и `fakeOpenRouter.js` (адреса задаются `TELEGRAM_API_BASE_URL` и `OPENROUTER_BASE_URL`), ассистент и userbot — в процессе со стабом клиента gramjs. Запуск: `npm test`; линтер: `npm run lint`.
 
+Приложение для Windows (`desktop/`, устройство — `docs/DESKTOP.md`) проверяется в трёх местах: действия окна — обычным `npm test` без Electron, собранное окно — `desktop/smoke.js`, готовые установщик и portable-файл — `desktop/verify.js`. Два последних запускает задача `desktop` в CI на Windows.
+
 ## Известные ограничения
 
 - Реальные Telegram и OpenRouter в тестах не используются; доступность моделей и формат STT-эндпоинта проверяются только на живом ключе.
