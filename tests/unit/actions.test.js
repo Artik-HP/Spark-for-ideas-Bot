@@ -1,5 +1,6 @@
 process.env.LOG_LEVEL = "silent";
 
+require("../helpers/isolatedStorage");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createActionRegistry, ideaMarkers, ideaReplyRows, PREFIX } = require("../../src/handlers/actions");

@@ -1,3 +1,4 @@
+require("../helpers/isolatedStorage");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
