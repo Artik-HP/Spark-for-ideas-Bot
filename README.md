@@ -423,7 +423,8 @@ node scripts/bot-password.js --set --env /path/to/.env
 | `OPENROUTER_FALLBACK_MODELS` | пусто | До трёх резервных чат-моделей через запятую (маршрутизация `models` OpenRouter). |
 | `OPENROUTER_RETRIES` | `1` | Повторы неудачного запроса к модели с экспоненциальной паузой (0–4). |
 | `AI_DAILY_TOKEN_BUDGET` | `0` | Дневной лимит токенов на всего бота (0 — без лимита, сутки по UTC); при исчерпании бот отвечает без модели, искры и банк работают. |
-| `AI_DAILY_USER_TOKEN_BUDGET` | `0` | То же на одного человека; на владельца не действует. |
+| `AI_DAILY_COST_BUDGET` | `0` | То же в долларах: по цене, которую OpenRouter сообщает вместе с ответом (`0` — без лимита). |
+| `AI_DAILY_USER_TOKEN_BUDGET` | `0` | Лимит токенов на одного человека; на владельца не действует. |
 | `SITE_RATE_LIMIT_PER_MIN` | `60` | Запросов в минуту к `/api/*` сайта с одного адреса (0 — без лимита). |
 | `OPENROUTER_BASE_URL`, `TELEGRAM_API_BASE_URL` | `https://openrouter.ai/api/v1`, `https://api.telegram.org` | Базовые адреса API. |
 | `APP_URL` | `http://localhost` | Адрес приложения, передаваемый OpenRouter. |
@@ -532,6 +533,7 @@ node scripts/bot-password.js --set --env /path/to/.env
 | [`src/lifecycle.js`](src/lifecycle.js) | Хуки сброса, отзыва сессии, статуса и экспорта. |
 | [`src/database.js`](src/database.js), [`src/accounts.js`](src/accounts.js), [`migrations/`](migrations/) | PostgreSQL, доступ пользователей и аудит. |
 | [`src/site.js`](src/site.js), [`public/`](public/) | Шаблон сайта, ресурсы и API искр. |
+| [`desktop/`](desktop/) | Приложение для Windows, в работе: `npm run desktop:install`, затем `npm run desktop:dev`. Проект — [`docs/DESKTOP.md`](docs/DESKTOP.md). |
 | [`scripts/`](scripts/), [`tests/`](tests/) | Утилиты настройки, userbot, раннер и тесты. |
 
 Текстовый запрос проходит проверку сессии и допуска и попадает в очередь текущего чата. Текст и транскрипт используют общий конвейер ответа. В характерах «идеи» и «собеседник» модель может запросить функцию. Сервер проверяет имя, аргументы, область данных и правила, выполняет допустимую операцию и возвращает результат модели. Если провайдер сообщает, что выбранная модель не поддерживает функции, запрос может быть повторён без них до первого выполненного вызова. Повторное использование функций этой моделью откладывается на десять минут.

@@ -20,6 +20,10 @@ module.exports = {
   openrouter: require("./services/openrouter"),
   usage: require("./services/usage"),
   store: require("./companion/store"),
+  deferred: require("./companion/deferred"),
+  tools: require("./companion/tools"),
+  lifecycle: require("./lifecycle"),
+  session: require("./session"),
   reminders: require("./companion/reminders"),
   rng: require("./companion/rules").systemRng,
 

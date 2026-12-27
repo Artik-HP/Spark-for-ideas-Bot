@@ -1,0 +1,304 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const path = require("path");
+const { TEST_OPENROUTER_KEY, createCipher, startApp } = require("../helpers/desktopApp");
+const { failure, reply } = require("../helpers/fakeOpenRouter");
+const { waitFor } = require("../helpers/freshModules");
+
+const toolCall = (name, args) => ({
+  status: 200,
+  body: { choices: [{ message: { role: "assistant", content: "", tool_calls: [{ id: `call_${name}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] } }], usage: { total_tokens: 120, cost: 0.002 } }
+});
+
+async function withApp(options, run) {
+  const world = await startApp(options);
+
+  try {
+    await run(world);
+  } finally {
+    await world.stop();
+  }
+}
+
+test("приложение без ключа: искра, набросок и банк работают, чат объясняет, что нужен ключ", async () => {
+  await withApp({ key: "" }, async ({ call, or }) => {
+    const card = await call("spark.draw", { mode: "business", chaos: 2 });
+
+    assert.match(card.code, /^[\w-]+$/);
+    assert.ok(card.ingredients.length >= 2);
+    assert.equal(card.chaos, 2);
+    assert.equal(card.ingredients[0].reroll, false, "область — опора, её не перекидывают");
+
+    const answer = await call("spark.ideas", { code: card.code, topic: "кофейня" });
+
+    assert.equal(answer.local, true, "вместо ответа модели — набросок без AI");
+    assert.equal(answer.problem.code, "NO_KEY");
+    await assert.rejects(call("chat.send", { text: "привет" }), (error) => error.code === "NO_KEY");
+    assert.equal(or.requests.length, 0, "в сеть никто не ходил");
+
+    const saved = await call("bank.save", { title: "Кофе по подписке", pitch: "Абонемент на кофе в трёх соседних кофейнях." });
+
+    assert.equal((await call("bank.list", {})).ideas[0].id, saved.id);
+  });
+});
+
+test("ключ: проверяется до сохранения, шифруется на диске, окну видны только четыре символа", async () => {
+  await withApp({ key: "" }, async ({ call, dir }) => {
+    await assert.rejects(call("key.set", { key: "sk-or-v1-wrong-key-0000000000" }), (error) => error.code === "HTTP_401");
+    assert.equal(fs.existsSync(path.join(dir, "key.bin")), false, "неверный ключ не сохранён");
+
+    const state = await call("key.set", { key: TEST_OPENROUTER_KEY });
+
+    assert.deepEqual(state.key, { set: true, saved: true, tail: TEST_OPENROUTER_KEY.slice(-4) });
+    assert.equal(state.account.left, 7.5);
+
+    for (const name of fs.readdirSync(dir)) {
+      const file = path.join(dir, name);
+      if (fs.statSync(file).isFile()) assert.ok(!fs.readFileSync(file, "utf8").includes(TEST_OPENROUTER_KEY), `${name} без ключа`);
+    }
+
+    for (const name of ["app.state", "settings.get", "usage.get", "key.check"]) {
+      assert.ok(!JSON.stringify(await call(name, {})).includes(TEST_OPENROUTER_KEY), `${name} не отдаёт ключ`);
+    }
+
+    assert.equal((await call("key.clear", {})).key.set, false);
+    assert.equal(fs.existsSync(path.join(dir, "key.bin")), false);
+  });
+});
+
+test("ключ: без шифрования системы живёт только до закрытия", async () => {
+  await withApp({ cipher: createCipher({ available: false }) }, async ({ call, dir }) => {
+    assert.deepEqual((await call("settings.get", {})).key, { set: true, saved: false, tail: TEST_OPENROUTER_KEY.slice(-4) });
+    assert.equal(fs.existsSync(path.join(dir, "key.bin")), false);
+  });
+});
+
+test("искра → идеи карточками → банк; похожая идея — вопрос, а не дубль; перезапуск ничего не теряет", async () => {
+  const first = await startApp();
+  const { call, or, dir } = first;
+  const shown = { title: "Библиотека запахов", pitch: "Банки с запахами города, которые можно взять домой на неделю.", first_step: "Собрать три банки", tags: ["город"] };
+
+  or.chat = () => toolCall("ideas_present", { intro: "Вот что вышло", ideas: [shown, { title: "Карта тишины", pitch: "Где в районе тихо и когда именно.", first_step: "Обойти двор" }] });
+
+  const card = await call("spark.draw", {});
+  const answer = await call("spark.ideas", { code: card.code, topic: "" });
+
+  assert.equal(answer.ideas.length, 2);
+  assert.match(answer.text, /Вот что вышло/);
+  assert.match(or.chatRequests()[0].body.messages.at(-1).content, /Искра для идеи/);
+
+  const saved = await call("bank.save", answer.ideas[0]);
+  const again = await call("bank.save", answer.ideas[0]);
+
+  assert.equal(again.similar.id, saved.id);
+  assert.equal((await call("bank.save", { ...answer.ideas[0], force: true })).updated, true);
+
+  await call("bank.update", { id: saved.id, status: "exploring", pitch: "Запахи города в банках: домой на неделю." });
+  const { idea, versions } = await call("bank.get", { id: saved.id });
+
+  assert.equal(idea.status, "exploring");
+  assert.equal(versions.length, 2, "прежний текст остался версией");
+  assert.equal((await call("bank.revert", { id: saved.id, rev: 1 })).idea.pitch, shown.pitch);
+
+  const history = await call("chat.history", {});
+
+  assert.equal(history.length, 2);
+  assert.equal(history[0].request, true, "служебный запрос показан одной строкой");
+  assert.ok(!history[0].text.includes("\n"));
+  await first.stop({ keep: true });
+
+  const second = await startApp({ dataDir: dir, key: "", or });
+
+  try {
+    assert.equal((await second.call("settings.get", {})).key.set, true, "ключ прочитан с диска");
+    assert.equal((await second.call("bank.list", { query: "запахов" })).matched, 1);
+    assert.equal((await second.call("chat.history", {})).length, 2);
+    const usage = await second.call("usage.get", {});
+    assert.equal(usage.today.tokens, 120);
+    assert.equal(usage.history[0].cost, 0.002);
+  } finally {
+    await second.stop();
+  }
+});
+
+test("переброс: старая карточка тоже меняется, и меняется только одно", async () => {
+  await withApp({ key: "" }, async ({ call }) => {
+    const old = await call("spark.draw", { shape: "maximal" });
+
+    await call("spark.draw", {});
+    const part = old.ingredients.find((item) => item.reroll).name;
+    const next = await call("spark.draw", { from: old.code, reroll: part });
+    const values = (card) => Object.fromEntries(card.ingredients.map(({ name, value }) => [name, value]));
+
+    assert.notEqual(values(next)[part], values(old)[part]);
+    assert.deepEqual({ ...values(next), [part]: "" }, { ...values(old), [part]: "" });
+    assert.equal((await call("spark.open", { code: next.code })).code, next.code);
+    await assert.rejects(call("spark.open", { code: "ABCD1234" }), (error) => error.code === "BAD_CODE");
+    assert.deepEqual(await call("spark.rate", { code: next.code, rate: "like" }), { counted: true });
+    assert.deepEqual(await call("spark.rate", { code: next.code, rate: "like" }), { counted: false }, "один голос на искру");
+  });
+});
+
+test("отмена: окно свободно сразу, поздний ответ не попадает в разговор, следующий вопрос идёт", async () => {
+  await withApp({}, async ({ call, or }) => {
+    or.chat = () => ({ ...reply("поздний ответ"), delayMs: 300 });
+    const pending = call("chat.send", { text: "первый вопрос" });
+
+    pending.catch(() => {});
+    await waitFor(() => or.chatRequests().length === 1);
+    assert.deepEqual(await call("chat.cancel", {}), { cancelled: true });
+    await assert.rejects(pending, (error) => error.code === "CANCELLED");
+
+    or.chat = () => reply("второй ответ");
+    assert.equal((await call("chat.send", { text: "второй вопрос" })).text, "второй ответ");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.deepEqual((await call("chat.history", {})).map(({ text }) => text), ["второй вопрос", "второй ответ"]);
+  });
+});
+
+test("ошибки модели: понятная фраза и код, без стека, ключа и текста поставщика", async () => {
+  await withApp({}, async ({ dispatch, or }) => {
+    for (const [status, code] of [[401, "HTTP_401"], [402, "HTTP_402"], [404, "HTTP_404"]]) {
+      or.chat = () => failure(status, `секретные подробности ${TEST_OPENROUTER_KEY}`);
+      const result = await dispatch("chat.send", { text: "вопрос" });
+
+      assert.equal(result.ok, false);
+      assert.deepEqual(Object.keys(result.error).sort(), ["code", "message"]);
+      assert.equal(result.error.code, code);
+      assert.ok(!/секретные|sk-or/.test(result.error.message));
+    }
+  });
+});
+
+test("связь с окном: неизвестное действие, лишнее поле и неверный тип не доходят до ядра", async () => {
+  await withApp({ key: "" }, async ({ dispatch }) => {
+    const codeOf = async (name, args) => (await dispatch(name, args)).error?.code;
+
+    assert.equal(await codeOf("constructor", {}), "UNKNOWN_ACTION");
+    assert.equal(await codeOf(42, {}), "UNKNOWN_ACTION");
+    assert.equal(await codeOf("bank.get", { id: "a1b2c3d4", scope: "2:2" }), "BAD_ARGUMENTS");
+    assert.equal(await codeOf("spark.draw", { mode: "нет такого" }), "BAD_ARGUMENTS");
+    assert.equal(await codeOf("spark.draw", { chaos: 9 }), "BAD_ARGUMENTS");
+    assert.equal(await codeOf("chat.send", { text: "а".repeat(9000) }), "BAD_ARGUMENTS");
+    assert.equal(await codeOf("chat.send", "строка"), "BAD_ARGUMENTS");
+    assert.equal(await codeOf("settings.update", { model: "javascript:alert(1)" }), "BAD_ARGUMENTS");
+    assert.equal(await codeOf("bank.save", { title: "Мой ключ", pitch: `пароль: ${TEST_OPENROUTER_KEY}` }), "SECRET");
+  });
+});
+
+test("настройки: модель действует со следующего запроса, лимит в долларах останавливает, битый файл не мешает запуску", async () => {
+  const world = await startApp();
+  const { call, or, dir } = world;
+
+  or.chat = () => ({ status: 200, body: { choices: [{ message: { role: "assistant", content: "ответ" } }], usage: { total_tokens: 10, cost: 0.3 } } });
+  await call("settings.update", { model: "test/another", fallbackModels: ["test/spare"], dailyDollars: 0.25 });
+  await call("chat.send", { text: "раз" });
+  assert.equal(or.chatRequests()[0].body.model, "test/another");
+  assert.deepEqual(or.chatRequests()[0].body.models, ["test/another", "test/spare"]);
+  await assert.rejects(call("chat.send", { text: "два" }), (error) => error.code === "AI_BUDGET_EXCEEDED");
+  assert.equal(or.chatRequests().length, 1, "после лимита запросов нет");
+  await world.stop({ keep: true });
+
+  fs.writeFileSync(path.join(dir, "settings.json"), "{ это не JSON");
+  const next = await startApp({ dataDir: dir, key: "", or });
+
+  try {
+    assert.equal((await next.call("settings.get", {})).settings.model, "openai/gpt-4o-mini");
+    assert.ok(fs.readdirSync(dir).some((name) => name.startsWith("settings.json.corrupt-")), "повреждённый файл отложен, а не затёрт");
+  } finally {
+    await next.stop();
+  }
+});
+
+test("модели: цена за миллион, функции и картинки; без сети — сохранённый список", async () => {
+  const first = await startApp();
+  const { call, or, dir } = first;
+
+  try {
+    or.models = () => ({ status: 200, body: { data: [
+      { id: "a/chat", name: "Чат", context_length: 128000, pricing: { prompt: "0.00000015", completion: "0.0000006" }, supported_parameters: ["tools"], architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] } },
+      { id: "b/free", name: "Бесплатная", pricing: { prompt: "0", completion: "0" }, architecture: { output_modalities: ["text"] } },
+      { id: "c/auto", name: "Авто", pricing: { prompt: "-1", completion: "-1" }, architecture: { output_modalities: ["text"] } },
+      { id: "d/paint", name: "Рисует", pricing: {}, architecture: { output_modalities: ["image"] } }
+    ] } });
+
+    const { models, stale } = await call("models.list", {});
+    const byId = Object.fromEntries(models.map((model) => [model.id, model]));
+
+    assert.equal(stale, false);
+    assert.deepEqual(byId["a/chat"], { id: "a/chat", name: "Чат", context: 128000, input: 0.15, output: 0.6, free: false, tools: true, images: true });
+    assert.equal(byId["b/free"].free, true);
+    assert.equal(byId["c/auto"].input, null);
+    assert.equal(byId["d/paint"], undefined);
+
+    or.models = () => failure(500, "сбой");
+    assert.equal((await call("models.list", { refresh: true })).stale, true);
+    await call("settings.update", { model: "a/chat" });
+  } finally {
+    await first.stop({ keep: true });
+  }
+
+  const second = await startApp({ dataDir: dir, key: "", or });
+
+  try {
+    assert.equal((await second.call("app.state", {})).model.name, "Чат", "имя модели известно сразу после запуска");
+  } finally {
+    await second.stop();
+  }
+});
+
+test("команды бота в чате: /evolve работает с банком, остальные открывают экран или подсказывают", async () => {
+  await withApp({}, async ({ call, or }) => {
+    or.chat = () => reply("улучшил");
+    const { id } = await call("bank.save", { title: "Кофе по подписке", pitch: "Абонемент на кофе в трёх кофейнях." });
+
+    assert.equal((await call("chat.send", { text: `/evolve ${id}` })).text, "улучшил");
+    assert.match(or.chatRequests()[0].body.messages.at(-1).content, /Эволюция идеи/);
+    assert.deepEqual(await call("chat.send", { text: `/ideas show ${id}` }), { open: "bank", id });
+    assert.deepEqual(await call("chat.send", { text: "/spark" }), { open: "spark" });
+    assert.match((await call("chat.send", { text: "/logout" })).text, /в приложении нет/);
+    assert.equal((await call("chat.send", { text: "/style собеседник" })).persona, "companion");
+    assert.equal((await call("app.state", {})).persona, "companion");
+    assert.equal(or.chatRequests().length, 1);
+    await assert.rejects(call("bank.work", { kind: "combine", id, second: id }), (error) => error.code === "NEED_TWO");
+  });
+});
+
+test("рамки и сброс: рамки идут в запрос, /reset забывает разговор и вкус, но не идеи и не рамки", async () => {
+  await withApp({}, async ({ call, or }) => {
+    or.chat = () => reply("ответ");
+    await call("profile.frame", { time: "вечер", budget: "", platform: "windows", format: "", skills: "Python, рисую" });
+    await call("bank.save", { title: "Кофе по подписке", pitch: "Абонемент на кофе в трёх кофейнях." });
+    await call("ideas.topic", { topic: "двор" });
+    assert.match(or.chatRequests()[0].body.messages.at(-1).content, /Python, рисую/);
+
+    await call("chat.reset", {});
+    assert.deepEqual(await call("chat.history", {}), []);
+    assert.equal((await call("bank.list", {})).total, 1);
+    assert.deepEqual((await call("profile.get", {})).frame, { time: "вечер", platform: "windows", skills: "Python, рисую" });
+    assert.deepEqual((await call("profile.frame", { time: "", budget: "", platform: "", format: "", skills: "" })).frame, {});
+  });
+});
+
+test("напоминание, поставленное моделью, приходит уведомлением", async () => {
+  const world = await startApp();
+  const { dir, or } = world;
+
+  await world.stop({ keep: true });
+  // The file as the core writes it, with a reminder that came due while the application was closed.
+  const file = path.join(dir, "chat.json.rpg.json");
+  const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { version: 1 };
+
+  data.reminders = [{ id: "a1b2c3d4", chatId: "1", userId: "1", name: "", group: false, text: "выпить воды", dueAt: Date.now() - 1000, createdAt: Date.now() - 60000 }];
+  fs.writeFileSync(file, JSON.stringify(data));
+  const next = await startApp({ dataDir: dir, key: "", or });
+
+  try {
+    await waitFor(() => next.notified.length === 1);
+    assert.equal(next.notified[0].kind, "reminder");
+    assert.match(next.notified[0].text, /выпить воды/);
+  } finally {
+    await next.stop();
+  }
+});

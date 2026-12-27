@@ -1,0 +1,562 @@
+const { AsyncLocalStorage } = require("async_hooks");
+const path = require("path");
+const config = require("../../src/config");
+const files = require("../../src/platform/files");
+const { AppError, describeFailure } = require("./errors");
+const { SPEC: SETTINGS_SPEC, createSettings, toConfig } = require("./settings");
+const { createKeyStore } = require("./key-store");
+const { createModels } = require("./models");
+const { createUsageHistory } = require("./usage-history");
+const { parseCommand } = require("./commands");
+
+// Everything the window can ask for. Each action is { spec, run }: the argument rules (src/companion/args.js) and the
+// function over the shared core. No Electron here, so the tests call the same actions in plain Node.
+
+// One local person in one private chat.
+const ME = "1";
+const MAX_TEXT = 8000;
+
+// A text of the person keeps its line breaks; control characters are dropped.
+const text = (max = MAX_TEXT) => ({
+  type: "custom",
+  parse(raw) {
+    if (typeof raw !== "string") return { ok: false, error: "text must be a string" };
+
+    const value = Array.from(raw.replace(/\r\n?/g, "\n")).filter((char) => char >= " " || char === "\n" || char === "\t").join("").trim();
+
+    if (!value) return { ok: false, error: "text must not be empty" };
+    return value.length > max ? { ok: false, error: `text is too long (max ${max} characters)` } : { ok: true, value };
+  }
+});
+
+async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version = "", notify = () => {} }) {
+  const file = (name) => path.join(dataDir, name);
+
+  files.makeParent(file("settings.json"));
+
+  const settings = createSettings(file("settings.json"));
+  const keys = createKeyStore({ filename: file("key.bin"), cipher });
+
+  await keys.load();
+
+  // Before the core is loaded: it opens its files at once.
+  const applyConfig = () => config.configure(toConfig(settings.get(), { memoryFile: file("chat.json"), key: keys.value(), timeZone, baseUrl }));
+
+  applyConfig();
+
+  const core = require("../../src/core");
+  const { bank, cards, requests, modes, spark: engine } = core;
+  const store = core.store.getStore();
+  const tastes = core.profile.createProfiles();
+  const running = new AsyncLocalStorage();
+  const models = createModels({ filename: file("models.json"), baseUrl: () => config.OPENROUTER_BASE_URL, key: () => keys.value() });
+  const history = createUsageHistory(file("usage-history.json"));
+  const usage = core.openrouter.usageMeter;
+
+  // The bot checks here whether the person is still logged in; the application checks whether the answer is still
+  // wanted. The core asks before every paid step and before it writes the answer into the talk.
+  core.session.provideSession({
+    checkContext() {
+      if (running.getStore()?.cancelled) throw new AppError("CANCELLED", "Ответ отменён.");
+    },
+    contextUserId: () => null,
+    isOwner: () => true
+  });
+
+  core.lifecycle.resetModules();
+  core.lifecycle.registerModule("chatMemory", core.memory.lifecycleHooks);
+  core.lifecycle.registerModule("sparkHistory", { forgetChat: (chatId) => core.history.forget(chatId) });
+  core.lifecycle.registerModule("facts", core.tools.lifecycleHooks);
+  core.lifecycle.registerModule("sparkProfile", core.profile.lifecycleHooks);
+
+  const writer = core.deferred.createDeferredWriter({ store });
+
+  try {
+    core.history.persistTo({ store, writer });
+    usage.persistTo({ store, writer });
+  } catch (error) {
+    core.logger.error("Working state was not restored:", error);
+  }
+
+  const reminders = core.reminders.startReminderScheduler({
+    store,
+    send: async (chatId, message) => notify({ kind: "reminder", text: message }),
+    isAllowed: async () => true
+  });
+
+  // ---------------------------------------------------------------- answers of the model
+
+  let current = null;
+  let queue = Promise.resolve();
+
+  const person = () => ({ id: Number(ME), first_name: settings.get().name });
+
+  async function answer(build, fallback) {
+    let ideas = [];
+
+    try {
+      if (!keys.value()) throw new AppError("NO_KEY", describeFailure({ code: "NO_KEY" }).message);
+
+      const reply = await core.engine.respond(ME, build(), person(), { type: "private", onIdeas: (shown) => { ideas = shown; } });
+
+      return { text: reply, ideas };
+    } catch (error) {
+      const problem = describeFailure(error);
+
+      if (problem.code === "CANCELLED" || !fallback) throw error;
+
+      // The person still gets something to work with, and is told why it is not the model's answer.
+      core.logger.warn("AI answer replaced by a local sketch:", error);
+      return { text: fallback(), ideas: [], local: true, problem };
+    } finally {
+      try {
+        history.record(usage.snapshot());
+      } catch (error) {
+        core.logger.warn("Usage history was not saved:", error);
+      }
+    }
+  }
+
+  // One answer at a time, like in a chat of the bot. A cancelled one frees the queue at once: the request on its way
+  // cannot be recalled (and may be billed), but nothing more is asked and its answer is not kept.
+  function ask(build, fallback) {
+    const task = { cancelled: false };
+    const cancelled = new Promise((resolve, reject) => {
+      task.cancel = () => {
+        task.cancelled = true;
+        reject(new AppError("CANCELLED", "Ответ отменён."));
+      };
+    });
+    const job = queue.then(() => {
+      if (task.cancelled) return cancelled;
+
+      current = task;
+      const work = running.run(task, () => answer(build, fallback));
+
+      work.catch(() => {});
+      return Promise.race([work, cancelled]);
+    }).finally(() => {
+      if (current === task) current = null;
+    });
+
+    cancelled.catch(() => {});
+    queue = job.catch(() => {});
+    current ||= task;
+    return job;
+  }
+
+  // ---------------------------------------------------------------- sparks
+
+  const frameOf = () => tastes.get(ME, ME).frame;
+  const frameLine = (mode) => core.profile.frameForModel(modes.modeFrame(frameOf(), mode));
+
+  function decode(code) {
+    const decoded = core.sparkCode.decodeSpark(code);
+
+    if (!decoded.ok) {
+      throw new AppError("BAD_CODE", decoded.error === "spark_code_outdated"
+        ? "Этот код от прежней версии: такой искры больше нет."
+        : "Код искры не подошёл: проверь, что он скопирован целиком.");
+    }
+
+    return decoded;
+  }
+
+  function sparkView({ spark, technique }, { mode = modes.DEFAULT_MODE, chaos = mode.chaos } = {}) {
+    const code = core.sparkCode.encodeSpark(spark, technique);
+
+    return {
+      code,
+      mode: mode.id,
+      chaos,
+      title: mode.id === modes.DEFAULT_MODE.id ? "Искра" : mode.label,
+      ingredients: Object.entries(spark).map(([name, value]) => ({ name, label: engine.labelOf(name), value, reroll: name !== "domain" })),
+      canAddAudience: !Object.hasOwn(spark, "audience"),
+      technique: { name: technique.name, how: technique.how },
+      text: cards.renderSparkCard(spark, technique, { mode, chaos })
+    };
+  }
+
+  function learn(kind, spark, ingredient) {
+    try {
+      return tastes.signal(ME, ME, kind, spark, ingredient).ok;
+    } catch (error) {
+      core.logger.error("Spark profile failed:", error);
+      return false;
+    }
+  }
+
+  function drawSpark({ mode: modeId, chaos, shape, from, reroll }) {
+    const mode = modes.modeById(modeId) || modes.DEFAULT_MODE;
+    const profile = modes.profileFor(mode, chaos);
+    const { pools, weights, candidates, favor } = tastes.tune(ME, ME, profile);
+
+    if (reroll) {
+      const shown = decode(from);
+
+      // The card on the screen may be older than the last spark: it becomes the last one, then one part of it changes.
+      core.history.record(ME, [shown.spark], shown.technique);
+      if (Object.hasOwn(shown.spark, reroll)) learn("reroll", shown.spark, reroll);
+    }
+
+    const drawn = core.history.draw(ME, core.rng, { shape, reroll: reroll ? [reroll] : undefined, pools, weights, candidates, favor });
+
+    if (!drawn.ok) throw new AppError("NO_SPARK", "Искра не загорелась. Попробуй ещё раз.");
+    return sparkView({ spark: drawn.sparks[0], technique: drawn.technique }, { mode, chaos: profile.chaos });
+  }
+
+  function sparkIdeas({ code, topic = "", mode: modeId, deep }) {
+    const { spark, technique } = decode(code);
+    const chosen = modes.modeById(modeId) || modes.DEFAULT_MODE;
+    const mode = chosen.ai ? chosen : modes.DEFAULT_MODE;
+
+    return ask(() => {
+      core.history.record(ME, [spark], technique);
+      return requests.sparkRequest(topic, spark, technique, deep ? modes.modeById("deep") : mode, frameLine(mode));
+    }, () => cards.localSketch(spark, technique, { frame: frameOf(), mode, topic }));
+  }
+
+  const votes = new Set();
+
+  // ---------------------------------------------------------------- bank
+
+  function ideaOf(id) {
+    const code = bank.normalizeId(id);
+    const idea = code && bank.getFor(store, ME, ME, code);
+
+    if (!idea) throw new AppError("NOT_FOUND", "Идеи с таким кодом нет.");
+    return idea;
+  }
+
+  const REFUSALS = {
+    too_many_ideas: `В банке уже максимум идей (${bank.IDEA_LIMITS.perScope}). Удали ненужные.`,
+    title_taken: "Такое название уже есть у другой идеи.",
+    version_not_found: "Такой версии нет.",
+    not_found: "Идеи с таким кодом нет."
+  };
+
+  function settle(result) {
+    if (!result.ok) throw new AppError(String(result.error || "REFUSED").toUpperCase(), REFUSALS[result.error] || "Не получилось сохранить.");
+    return result;
+  }
+
+  function assertNoSecret(...parts) {
+    if (core.looksCredential(parts.flat().filter(Boolean).join(" "))) {
+      throw new AppError("SECRET", "Похоже на пароль или ключ: такое я не сохраняю.");
+    }
+  }
+
+  function saveIdea({ force, ...shown }) {
+    const idea = core.present.toBankIdea(shown);
+
+    if (!idea) assertNoSecret(shown.title, shown.pitch, shown.first_step, shown.tags);
+    if (!idea) throw new AppError("SECRET", "Похоже на пароль или ключ: такое я не сохраняю.");
+
+    const scope = bank.scopeKey(ME, ME);
+    const result = store.change((data) => {
+      const similar = force ? null : bank.findSimilar(data, scope, idea);
+
+      return similar ? { ok: false, error: "similar_idea", similar } : bank.addIdea(data, scope, idea, Date.now());
+    });
+
+    // A question for the person, not a failure.
+    if (result.error === "similar_idea") return { similar: result.similar };
+
+    settle(result);
+    const last = core.history.recent(ME).last;
+
+    if (last) learn("save", last);
+    return { id: result.id, title: result.idea.title, updated: Boolean(result.updated) };
+  }
+
+  function workOnIdea({ kind, id, second, part }) {
+    const canSave = () => requests.ideaToolsReady(ME);
+
+    ideaOf(id);
+
+    if (kind === "combine") {
+      if (!second || bank.normalizeId(second) === bank.normalizeId(id)) throw new AppError("NEED_TWO", "Для скрещивания нужны две разные идеи.");
+      ideaOf(second);
+      return ask(() => requests.combineRequest(ideaOf(id), ideaOf(second), { canSave: canSave() }));
+    }
+
+    if (kind === "evolve") return ask(() => requests.evolveRequest(ideaOf(id), { canSave: canSave() }));
+
+    return ask(() => requests.projectRequest(ideaOf(id), part, frameLine()), () => core.local.localProject(ideaOf(id), part, frameOf()));
+  }
+
+  // ---------------------------------------------------------------- talk
+
+  // The requests the application writes for the person ("🎲 Искра для идеи…") are part of the talk, but the window shows
+  // them as a short line: their first one.
+  const REQUEST_HEADS = [
+    "🎲 Искра для идеи.", "🏆 Челлендж дня.", "🧬 Эволюция идеи.", "🧪 Комбинация идей.", "🔤 Идея по слову",
+    ...modes.SPARK_MODES.map(({ emoji, label }) => `${emoji} ${label}.`),
+    ...Object.values(core.local.PROJECT_KINDS).map(({ heading }) => `${heading}.`)
+  ];
+
+  function describeMessage({ role, content }) {
+    if (role !== "user" || !REQUEST_HEADS.some((head) => content.startsWith(head))) return { role, text: content };
+
+    const lines = content.split("\n");
+    const detail = lines.find((line) => /^(?:Тема|Слово|Область|Идея)[ :]/.test(line));
+
+    return { role, request: true, text: [lines[0], detail].filter(Boolean).map((line) => line.replace(/\.$/, "")).join(" · ") };
+  }
+
+  function sendMessage({ text: message }) {
+    const command = parseCommand(message);
+
+    if (!command) return ask(() => message);
+    if (command.open || command.text) return command;
+
+    switch (command.action) {
+      case "idea": return ask(() => [`Придумай идеи по теме: ${command.topic}`, frameLine()].filter(Boolean).join("\n"));
+      case "brainstorm": return ask(() => [`Устрой мозговой штурм по теме: ${command.topic}`, frameLine()].filter(Boolean).join("\n"));
+      case "word": return ask(() => core.word.wordRequest(command.platform, command.word));
+      case "persona": return setPersona(command);
+      default: return workOnIdea(command);
+    }
+  }
+
+  function setPersona({ persona }) {
+    core.memory.setPersona(ME, persona);
+    return { text: `Характер: ${core.persona.personaLabel(persona)}.`, ideas: [], persona };
+  }
+
+  // ---------------------------------------------------------------- settings
+
+  function describeSettings() {
+    const values = settings.get();
+    const model = models.find(values.model);
+
+    return { settings: values, key: keys.describe(), model: model || { id: values.model }, timeZone: config.BOT_TIMEZONE || "UTC", version, dataDir };
+  }
+
+  const none = {};
+  const code = { type: "string", max: 80, required: true };
+  const id = { type: "string", max: 20, required: true };
+  const modeRule = { type: "enum", values: modes.MODE_IDS };
+  const topic = { type: "string", min: 0, max: 500 };
+  const ideaFields = {
+    title: { type: "string", min: 2, max: 120 },
+    pitch: { type: "string", min: 5, max: 1000 },
+    tags: { type: "list", maxItems: bank.IDEA_LIMITS.tags, item: { type: "string", min: 1, max: bank.IDEA_LIMITS.tagChars } }
+  };
+  const frameRule = (name) => ({ type: "enum", values: ["", ...Object.keys(core.profile.FRAMES[name].options)] });
+
+  const actions = {
+    "app.state": { spec: none, run: () => ({
+      ...describeSettings(),
+      persona: core.persona.resolvePersona(core.memory.getUserMemory(ME)),
+      personas: core.persona.PERSONAS.map((name) => ({ id: name, label: core.persona.personaLabel(name) })),
+      modes: modes.SPARK_MODES.map(({ id: name, emoji, label, description, chaos, ai }) => ({ id: name, emoji, label, description, chaos, ai })),
+      chaosLevels: modes.CHAOS_LEVELS,
+      platforms: Object.entries(core.word.PLATFORMS).map(([name, { name: label }]) => ({ id: name, label })),
+      statuses: bank.IDEA_STATUSES,
+      limits: { text: MAX_TEXT, ideas: bank.IDEA_LIMITS }
+    }) },
+
+    "chat.history": { spec: none, run: () => core.memory.getUserMemory(ME).messages.filter(({ role }) => role !== "system").map(describeMessage) },
+    "chat.send": { spec: { text: { ...text(), required: true } }, run: sendMessage },
+    "chat.cancel": { spec: none, run: () => {
+      current?.cancel();
+      return { cancelled: Boolean(current) };
+    } },
+    "chat.persona": { spec: { persona: { type: "enum", values: core.persona.PERSONAS, required: true } }, run: setPersona },
+    // Like /reset of the bot: the talk, saved facts and the taste. Ideas, frames and reminders stay.
+    "chat.reset": { spec: none, run: async () => {
+      current?.cancel();
+      const { failed } = await core.lifecycle.forgetChat(ME);
+
+      if (failed.length) throw new AppError("RESET_FAILED", "Память очищена не полностью. Попробуй ещё раз.");
+      return {};
+    } },
+
+    "spark.draw": {
+      spec: {
+        mode: modeRule,
+        chaos: { type: "int", min: 0, max: modes.MAX_CHAOS },
+        shape: { type: "enum", values: ["minimal", "maximal"] },
+        from: { ...code, required: false },
+        reroll: { type: "enum", values: engine.INGREDIENTS.filter((name) => name !== "domain") }
+      },
+      run(args) {
+        if (Boolean(args.reroll) !== Boolean(args.from)) throw new AppError("BAD_ARGUMENTS", "Не хватает кода искры.");
+        return drawSpark(args);
+      }
+    },
+    "spark.open": { spec: { code }, run: ({ code: typed }) => {
+      const decoded = decode(typed);
+
+      core.history.record(ME, [decoded.spark], decoded.technique);
+      return sparkView(decoded);
+    } },
+    "spark.ideas": { spec: { code, topic, mode: modeRule, deep: { type: "bool", default: false } }, run: sparkIdeas },
+    "spark.sketch": { spec: { code, topic, mode: modeRule }, run({ code: shown, topic: about, mode }) {
+      const { spark, technique } = decode(shown);
+
+      return { text: cards.localSketch(spark, technique, { frame: frameOf(), mode: modes.modeById(mode), topic: about }), ideas: [], local: true };
+    } },
+    "spark.rate": { spec: { code, rate: { type: "enum", values: ["like", "dislike"], required: true } }, run({ code: shown, rate }) {
+      if (votes.has(shown)) return { counted: false };
+
+      const { spark } = decode(shown);
+
+      if (!learn(rate, spark)) throw new AppError("NOT_LEARNED", "Не получилось запомнить.");
+      votes.add(shown);
+      return { counted: true };
+    } },
+    "challenge.today": { spec: none, run: () => {
+      const { spark, technique, task } = cards.drawChallenge();
+
+      return { task, card: sparkView({ spark, technique }) };
+    } },
+    "challenge.answer": { spec: { text: { ...text(2000), required: true } }, run: ({ text: idea }) => ask(() => requests.challengeRequest(cards.drawChallenge(), idea)) },
+
+    "ideas.topic": {
+      spec: { topic: { type: "string", min: 2, max: 500, required: true }, kind: { type: "enum", values: ["idea", "brainstorm"], default: "idea" } },
+      run: ({ topic: about, kind }) => ask(() => [kind === "idea" ? `Придумай идеи по теме: ${about}` : `Устрой мозговой штурм по теме: ${about}`, frameLine()].filter(Boolean).join("\n"))
+    },
+    "ideas.word": {
+      spec: { platform: { type: "enum", values: Object.keys(core.word.PLATFORMS), default: "windows" }, word: { type: "string", min: 1, max: core.word.MAX_WORD_CHARS, required: true } },
+      run: ({ platform, word }) => ask(() => core.word.wordRequest(platform, word))
+    },
+
+    "bank.list": {
+      spec: { query: { type: "string", min: 0, max: 200 }, status: { type: "enum", values: ["", ...bank.IDEA_STATUSES] } },
+      run: ({ query, status }) => ({
+        ...bank.listFor(store, ME, ME, { query, status: status || undefined, limit: bank.IDEA_LIMITS.perScope }),
+        ...bank.countsFor(store, ME, ME)
+      })
+    },
+    "bank.get": { spec: { id }, run({ id: wanted }) {
+      const idea = ideaOf(wanted);
+
+      return {
+        idea,
+        versions: bank.historyFor(store, ME, ME, idea.id).versions,
+        reminder: core.reminders.ideaReminders(store, ME, ME)[idea.id] || null
+      };
+    } },
+    "bank.save": {
+      spec: {
+        ...ideaFields,
+        title: { ...ideaFields.title, required: true },
+        pitch: { ...ideaFields.pitch, required: true },
+        first_step: { type: "string", min: 0, max: 300 },
+        force: { type: "bool", default: false }
+      },
+      run: saveIdea
+    },
+    "bank.update": {
+      spec: {
+        id,
+        title: { type: "string", min: 2, max: bank.IDEA_LIMITS.titleChars },
+        pitch: { type: "string", min: 5, max: bank.IDEA_LIMITS.pitchChars },
+        next_step: { type: "string", min: 0, max: bank.IDEA_LIMITS.nextChars },
+        tags: ideaFields.tags,
+        status: { type: "enum", values: bank.IDEA_STATUSES }
+      },
+      run({ id: wanted, ...changes }) {
+        const idea = ideaOf(wanted);
+
+        assertNoSecret(changes.title, changes.pitch, changes.next_step, changes.tags);
+        if (changes.tags) changes.tags = bank.cleanTags(changes.tags);
+        return { idea: settle(store.change((data) => bank.updateIdea(data, bank.scopeKey(ME, ME), idea.id, changes, false, Date.now()))).idea };
+      }
+    },
+    "bank.remove": { spec: { id }, run: ({ id: wanted }) => {
+      const removed = settle(bank.removeIdeaFor(store, ME, ME, ideaOf(wanted).id));
+
+      return { remindersCancelled: removed.reminders_cancelled || 0 };
+    } },
+    "bank.revert": { spec: { id, rev: { type: "int", min: 1, max: 1e6, required: true } }, run: ({ id: wanted, rev }) => ({
+      idea: settle(bank.revertFor(store, ME, ME, ideaOf(wanted).id, rev)).idea
+    }) },
+    "bank.work": {
+      spec: {
+        kind: { type: "enum", values: ["evolve", "combine", "project"], required: true },
+        id,
+        second: { ...id, required: false },
+        part: { type: "enum", values: Object.keys(core.local.PROJECT_KINDS), default: "project" }
+      },
+      run: workOnIdea
+    },
+
+    "profile.get": { spec: none, run: describeProfile },
+    "profile.frame": {
+      spec: { time: frameRule("time"), budget: frameRule("budget"), platform: frameRule("platform"), format: frameRule("format"), skills: { type: "string", min: 0, max: 200 } },
+      run(frame) {
+        assertNoSecret(frame.skills);
+        settle(tastes.setFrame(ME, ME, frame));
+        return describeProfile();
+      }
+    },
+    "profile.forgetTaste": { spec: none, run: () => {
+      settle(tastes.resetTaste(ME, ME));
+      return describeProfile();
+    } },
+
+    "settings.get": { spec: none, run: describeSettings },
+    "settings.update": { spec: SETTINGS_SPEC, run: (patch) => {
+      if (patch.name) assertNoSecret(patch.name);
+      settings.update(patch);
+      applyConfig();
+      return describeSettings();
+    } },
+    "key.set": { spec: { key: { type: "string", min: 10, max: 300, required: true } }, run: async ({ key }) => {
+      const problem = config.openRouterKeyProblem(key);
+
+      if (problem) throw new AppError("BAD_KEY", "Это не похоже на ключ OpenRouter: он начинается с sk-or-.");
+
+      // Checked before it is stored: a mistyped key must not replace a working one.
+      const account = await models.checkKey(key);
+
+      await keys.set(key);
+      applyConfig();
+      return { ...describeSettings(), account };
+    } },
+    "key.clear": { spec: none, run: () => {
+      keys.clear();
+      applyConfig();
+      return describeSettings();
+    } },
+    "key.check": { spec: none, run: async () => {
+      if (!keys.value()) throw new AppError("NO_KEY", "Ключ не задан.");
+      return models.checkKey();
+    } },
+    "models.list": { spec: { refresh: { type: "bool", default: false } }, run: (args) => models.list(args) },
+    "usage.get": { spec: none, run: () => {
+      const { day, requests: count, totalTokens, cost, byModel } = usage.snapshot();
+
+      return { today: { day, requests: count, tokens: totalTokens, cost, byModel }, history: history.list() };
+    } }
+  };
+
+  function describeProfile() {
+    const { frame, taste } = tastes.get(ME, ME);
+
+    return {
+      frame,
+      taste: core.profile.describeTaste(taste),
+      options: Object.entries(core.profile.FRAMES).map(([name, { label, options }]) => ({
+        name, label, values: Object.entries(options).map(([value, option]) => ({ value, label: option.label }))
+      })),
+      presets: Object.values(core.profile.PRESETS)
+    };
+  }
+
+  return {
+    actions,
+    // Everything on disk, files released: called once, when the application quits.
+    close() {
+      current?.cancel();
+      reminders.stop();
+      writer.flush();
+      core.memory.closeMemory();
+    }
+  };
+}
+
+module.exports = { createApp };

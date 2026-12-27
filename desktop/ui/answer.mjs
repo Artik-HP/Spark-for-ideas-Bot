@@ -1,0 +1,89 @@
+// The place where an answer of the model appears: waiting with a cancel button, the text, the ideas that can be saved,
+// or the reason why there is no answer.
+import { ask, attempt, call, emit, saveIdea } from "./api.mjs";
+import { button, h, replace } from "./dom.mjs";
+import { renderText } from "./text.mjs";
+
+export function runCommand(command) {
+  emit("open", { screen: "chat", send: command });
+}
+
+export function ideaRows(ideas) {
+  if (!ideas?.length) return null;
+
+  return h("ul", { class: "idea-rows", "aria-label": "Идеи из ответа" }, ideas.map((idea, index) => {
+    const save = button("Сохранить", () => attempt(async () => {
+      if (await saveIdea(idea)) {
+        save.disabled = true;
+        save.textContent = "Сохранено";
+      }
+    }), { kind: "small" });
+
+    return h("li", {},
+      h("span", { class: "idea-name" }, `${index + 1}. ${idea.title}`),
+      button("Развить", () => runCommand(`развей идею ${index + 1} «${idea.title}»`), { kind: "small ghost" }),
+      save);
+  }));
+}
+
+export function answerBody({ text, ideas, local, problem }) {
+  return [
+    local && problem ? h("p", { class: "notice" }, `${problem.message} Вместо ответа модели — набросок без AI.`) : null,
+    h("div", { class: "prose" }, renderText(text, { onCommand: runCommand })),
+    ideaRows(ideas)
+  ].filter(Boolean);
+}
+
+export function waiting() {
+  const seconds = h("span", {}, "");
+  const started = Date.now();
+  const timer = setInterval(() => {
+    if (!node.isConnected && Date.now() - started > 2000) clearInterval(timer);
+    else seconds.textContent = ` ${Math.round((Date.now() - started) / 1000)} с`;
+  }, 1000);
+  const node = h("p", { class: "waiting" }, h("span", { class: "pulse", "aria-hidden": "true" }), h("span", {}, "Модель думает", seconds), button("Отменить", () => call("chat.cancel"), { kind: "small ghost" }));
+
+  return Object.assign(node, { stop: () => clearInterval(timer) });
+}
+
+export function problemBody(error, retry) {
+  const settings = ["NO_KEY", "HTTP_401", "HTTP_402", "HTTP_404", "AI_BUDGET_EXCEEDED"].includes(error.code);
+
+  return h("div", { class: "notice problem" },
+    h("p", {}, error.message),
+    h("div", { class: "row" },
+      settings ? button("Открыть настройки", () => emit("open", { screen: "settings" }), { kind: "small" }) : null,
+      retry && error.code !== "NO_KEY" ? button("Повторить", retry, { kind: "small ghost" }) : null));
+}
+
+export function createAnswer() {
+  const node = h("section", { class: "answer", "aria-live": "polite", hidden: true });
+
+  async function run(name, args, { asks = true } = {}) {
+    const wait = asks ? waiting() : null;
+
+    if (wait) {
+      node.hidden = false;
+      replace(node, wait);
+      node.scrollIntoView({ block: "nearest" });
+    }
+
+    try {
+      const result = await (asks ? ask : call)(name, args);
+
+      node.hidden = false;
+      replace(node, answerBody(result));
+    } catch (error) {
+      if (error.code === "CANCELLED") {
+        node.hidden = true;
+        return;
+      }
+      node.hidden = false;
+      replace(node, problemBody(error, () => run(name, args, { asks })));
+    } finally {
+      wait?.stop();
+    }
+  }
+
+  return { node, run, clear: () => { node.hidden = true; } };
+}
