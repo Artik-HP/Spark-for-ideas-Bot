@@ -21,7 +21,7 @@ test("наборы функций: банк, искры, память и нап�
   const ideas = toolsFor("ideas");
   const companion = toolsFor("companion");
 
-  assert.deepEqual(ideas.names, ["idea_spark", "idea_save", "idea_list", "idea_update", "idea_get", "idea_stats", "memory_save", "memory_search", "reminder_create"]);
+  assert.deepEqual(ideas.names, ["idea_spark", "ideas_present", "idea_save", "idea_list", "idea_update", "idea_get", "idea_stats", "memory_save", "memory_search", "reminder_create"]);
   assert.deepEqual(ideas.names, IDEA_PERSONA_TOOLS);
   assert.deepEqual(ideas.definitions.map((tool) => tool.function.name), ideas.names);
   assert.deepEqual(companion.names, TOOL_NAMES);
@@ -182,7 +182,7 @@ test("idea_list: новые сверху; запрос ищет по слова�
   world.clock.now += 1000;
   call(ctx, "idea_save", idea("Будильник-вопрос"));
   world.clock.now += 1000;
-  call(ctx, "idea_save", idea("Книжный клуб в кофейне"));
+  call(ctx, "idea_save", idea("Книжный клуб в кофейне", { allow_similar: true }));
 
   const all = call(ctx, "idea_list", {});
 

@@ -195,7 +195,7 @@ test("idea_stats возвращает точные числа по всем ст
   assert.deepEqual(call(owner, "idea_stats", {}), empty);
 
   for (const status of bank.IDEA_STATUSES) {
-    const { id } = call(owner, "idea_save", idea(`Статус ${status}`));
+    const { id } = call(owner, "idea_save", idea(`Статус ${status}`, { allow_similar: true }));
     assert.equal(call(owner, "idea_update", { id, status }).ok, true);
   }
 

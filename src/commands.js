@@ -203,6 +203,7 @@ function initCommands(telegramBot, { lab: labModule = null } = {}) {
     spark: exitLabBefore((query, entry) => ideaCommands.sparkButton(query, entry)),
     ideas: exitLabBefore((query, entry) => ideaCommands.ideasButton(query, entry)),
     daily: exitLabBefore((query, entry) => ideaCommands.dailyButton(query, entry)),
+    similar: exitLabBefore((query, entry) => ideaCommands.similarButton(query, entry)),
     word: exitLabBefore((query, entry) => ideaCommands.wordButton(query, entry)),
     profile: (query, entry) => ideaCommands.profileButton(query, entry)
   });

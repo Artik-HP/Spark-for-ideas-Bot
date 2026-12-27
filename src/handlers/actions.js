@@ -158,6 +158,18 @@ function ideaReplyRows(text, { bankEnabled = false } = {}) {
   ];
 }
 
+const inRows = (buttons, size) => buttons.flatMap((_, index) => (index % size ? [] : [buttons.slice(index, index + size)]));
+
+// The keyboard under ideas the model handed over as data (src/ideas/present.js). "💾 2" carries the idea itself, so it
+// is saved without the model; "Развей 2" names the idea, so that it never depends on how the model counts.
+function presentedRows(ideas, { bankEnabled = false } = {}) {
+  return [
+    ...inRows(ideas.map(({ title }, index) => ({ text: `Развей ${index + 1}`, data: { text: `развей идею ${index + 1} «${title}»` } })), 3),
+    ...(bankEnabled ? inRows(ideas.map((idea, index) => ({ text: `💾 ${index + 1}`, data: { save: idea } })), 5) : []),
+    [{ text: "🔁 Ещё", data: { text: "ещё" } }, { text: "📊 Оцени", data: { text: "оцени эти идеи" } }]
+  ];
+}
+
 // A press becomes an ordinary incoming message for the AI pipeline: its chat and author, a fresh lease of the presser
 // and a message id of its own, so that the "one answer per message" guard never swallows the answer to a second press.
 function callbackMessage(query) {
@@ -229,6 +241,7 @@ module.exports = {
   createActionRegistry,
   ideaMarkers,
   ideaReplyRows,
+  presentedRows,
   callbackMessage,
   clearKeyboard,
   registerActions,

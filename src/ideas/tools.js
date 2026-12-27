@@ -7,6 +7,7 @@ const { INGREDIENTS, SHAPE_NAMES, drawSparks, formatSpark, labelOf } = require("
 const { SPARK_MODES, MAX_CHAOS, modeById, profileFor } = require("./modes");
 const { encodeSpark } = require("./code");
 const { createProfiles, frameForModel } = require("./profile");
+const { PRESENT_DEFINITION, ideasPresent } = require("./present");
 
 // Modes the model may ask for: every mode that uses the model ("local" is the answer without one).
 const MODEL_MODES = SPARK_MODES.filter((mode) => mode.ai).map((mode) => mode.id);
@@ -82,14 +83,15 @@ const IDEA_TOOL_DEFINITIONS = [
     type: "function",
     function: {
       name: "idea_save",
-      description: "Keep an idea in the person's idea bank. Call it only when the person asks to save it or agrees to your offer. Saving a title that is already in the bank updates that idea. Passwords, card numbers and keys are refused. Returns the idea's code.",
+      description: "Keep an idea in the person's idea bank. Call it only when the person asks to save it or agrees to your offer. Saving a title that is already in the bank updates that idea. A lookalike of a saved idea is refused with similar_idea first. Passwords, card numbers and keys are refused. Returns the idea's code.",
       parameters: {
         type: "object",
         properties: {
           title: { type: "string", description: "Short name of the idea, up to 80 characters" },
           pitch: { type: "string", description: "The idea in one to three sentences, up to 600 characters" },
           tags: { type: "array", items: { type: "string" }, maxItems: IDEA_LIMITS.tags, description: "Up to 5 short tags" },
-          next_step: { type: "string", description: "The nearest concrete step, up to 200 characters" }
+          next_step: { type: "string", description: "The nearest concrete step, up to 200 characters" },
+          allow_similar: { type: "boolean", description: "true = save although it resembles a saved idea: the person said so, or you made it from saved ideas on purpose" }
         },
         required: ["title", "pitch"]
       }
@@ -222,15 +224,12 @@ function sparkCodeOf(spark, technique) {
   }
 }
 
-function cleanTags(tags) {
-  return [...new Set(tags.map((tag) => tag.replace(/^#+/, "").trim().toLowerCase()).filter(Boolean))];
-}
-
 const SAVE_SPEC = {
   title: { type: "string", min: 2, max: IDEA_LIMITS.titleChars, required: true },
   pitch: { type: "string", min: 5, max: IDEA_LIMITS.pitchChars, required: true },
   tags: TAGS_RULE,
-  next_step: { type: "string", min: 2, max: IDEA_LIMITS.nextChars }
+  next_step: { type: "string", min: 2, max: IDEA_LIMITS.nextChars },
+  allow_similar: { type: "bool", default: false }
 };
 
 function ideaSave(args, ctx) {
@@ -240,18 +239,23 @@ function ideaSave(args, ctx) {
     return invalid(parsed);
   }
 
-  const { title, pitch, tags = [], next_step: next = "" } = parsed.value;
+  const { title, pitch, tags = [], next_step: next = "", allow_similar: allowSimilar } = parsed.value;
 
   if (looksCredential([title, pitch, next, ...tags].join(" "))) {
     return fail("looks_like_a_secret", { hint: "Passwords, card numbers and keys are never saved." });
   }
 
-  return ctx.store.change((data) => bank.addIdea(
-    data,
-    bank.scopeKey(ctx.chatId, ctx.userId),
-    { title, pitch, tags: cleanTags(tags), next },
-    ctx.now()
-  ));
+  return ctx.store.change((data) => {
+    const scope = bank.scopeKey(ctx.chatId, ctx.userId);
+    const similar = allowSimilar ? null : bank.findSimilar(data, scope, { title, pitch });
+
+    // The same title still updates that idea (with a version kept); only a lookalike under another name is a question.
+    if (similar && !similar.exact) {
+      return fail("similar_idea", { similar: { id: similar.id, title: similar.title } });
+    }
+
+    return bank.addIdea(data, scope, { title, pitch, tags: bank.cleanTags(tags), next }, ctx.now());
+  });
 }
 
 const LIST_SPEC = {
@@ -326,7 +330,7 @@ function ideaUpdate(args, ctx) {
   }
 
   if (changes.tags) {
-    changes.tags = cleanTags(changes.tags);
+    changes.tags = bank.cleanTags(changes.tags);
   }
 
   if (!remove && looksCredential([changes.title, changes.pitch, changes.next_step, note, ...(changes.tags || [])].filter(Boolean).join(" "))) {
@@ -338,12 +342,15 @@ function ideaUpdate(args, ctx) {
 
 const IDEA_HANDLERS = {
   idea_spark: ideaSpark,
+  ideas_present: ideasPresent,
   idea_save: ideaSave,
   idea_list: ideaList,
   idea_update: ideaUpdate,
   idea_get: ideaGet,
   idea_stats: ideaStats
 };
+
+IDEA_TOOL_DEFINITIONS.push(PRESENT_DEFINITION);
 
 module.exports = {
   IDEA_TOOL_DEFINITIONS,

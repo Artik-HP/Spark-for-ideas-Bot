@@ -16,6 +16,7 @@ const { sparkHistory } = require("../ideas/recent");
 const { INGREDIENTS, drawSparks, formatSpark, formatTechnique, labelOf, techniqueById } = require("../ideas/spark");
 const { decodeSpark, encodeSpark, looksLikeSparkCode } = require("../ideas/code");
 const { CHAOS_LEVELS, DEFAULT_MODE, IDEA_MODES, SPARK_MODES, chaosLabel, clampChaos, modeById, profileFor, resolveMode } = require("../ideas/modes");
+const { toBankIdea } = require("../ideas/present");
 const { PRESETS, createProfiles, describeFrame, describeTaste, frameForModel, parseFrame } = require("../ideas/profile");
 const { looksCredential } = require("../companion/secrets");
 const { PROJECT_KINDS, formatLocalIdea, localIdea, localProject } = require("../ideas/local");
@@ -384,7 +385,7 @@ function combineRequest(first, second, { canSave = true } = {}) {
     ideaBlock(first),
     ideaBlock(second),
     "Скрести эти две идеи в одну новую: что берём из первой, что из второй, название и суть до трёх предложений, первый шаг на 15 минут. Если честно не скрещиваются — так и скажи и предложи ближайшую удачную пару.",
-    canSave ? "Получилось — сохрани результат как новую идею через idea_save с тегом «скрещивание»." : NO_SAVE
+    canSave ? "Получилось — сохрани результат как новую идею через idea_save с тегом «скрещивание» и allow_similar=true." : NO_SAVE
   ].join("\n");
 }
 
@@ -513,8 +514,8 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
     }
   }
 
-  async function sendProfile(chatId, userId, text, rows) {
-    const buttons = actions.create({ chatId, userId, kind: "profile", rows });
+  async function sendButtons(chatId, userId, kind, text, rows) {
+    const buttons = actions.create({ chatId, userId, kind, rows });
     const sent = await trySendMessage(bot, chatId, text, { reply_markup: buttons.markup });
 
     if (sent) {
@@ -527,7 +528,7 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
     const { frame } = tastes.get(chatId, userId);
     const presets = Object.entries(PRESETS).map(([preset, { label }]) => ({ text: label, data: { preset } }));
 
-    return sendProfile(chatId, userId, renderFrame(frame), [
+    return sendButtons(chatId, userId, "profile", renderFrame(frame), [
       presets.slice(0, 2),
       presets.slice(2),
       ...(Object.keys(frame).length ? [[{ text: "Убрать рамки", data: { clear: "frame" } }]] : [])
@@ -538,8 +539,65 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
     const { taste } = tastes.get(chatId, userId);
 
     return taste.signals
-      ? sendProfile(chatId, userId, renderTaste(taste), [[{ text: "Забыть вкус", data: { clear: "taste" } }]])
+      ? sendButtons(chatId, userId, "profile", renderTaste(taste), [[{ text: "Забыть вкус", data: { clear: "taste" } }]])
       : send(chatId, renderTaste(taste));
+  }
+
+  // "💾 2" under presented ideas: straight into the bank, no model. A lookalike of a saved idea is a question first;
+  // `force` is the answer "save it anyway".
+  async function saveShown(query, shown, { force = false } = {}) {
+    const chatId = query.message.chat.id;
+    const userId = query.from.id;
+    const idea = toBankIdea(shown);
+
+    if (!idea) {
+      return send(chatId, "Похоже на пароль или ключ: такое я не сохраняю.");
+    }
+
+    try {
+      const scope = bank.scopeKey(chatId, userId);
+      const result = store().change((data) => {
+        const similar = force ? null : bank.findSimilar(data, scope, idea);
+
+        return similar ? { ok: false, error: "similar_idea", similar } : bank.addIdea(data, scope, idea, Date.now());
+      });
+
+      if (result.ok) {
+        learn(query, "save", history.recent(chatId).last);
+        return await send(chatId, `💾 ${result.updated ? "Обновил в банке" : "В банке"}: «${idea.title}», код ${result.id}.\nОткрыть: /ideas show ${result.id}, улучшить: /evolve ${result.id}`);
+      }
+
+      if (result.error !== "similar_idea") {
+        return await send(chatId, result.error === "too_many_ideas"
+          ? "В банке уже максимум идей. Удали ненужные: /ideas del код."
+          : "Не получилось сохранить: хранилище заполнено.");
+      }
+
+      const { id, title, exact } = result.similar;
+
+      if (exact && bank.getFor(store(), chatId, userId, id)?.pitch === idea.pitch) {
+        return await send(chatId, `Эта идея уже в банке: /ideas show ${id}`);
+      }
+
+      return await sendButtons(chatId, userId, "similar", exact
+        ? `У тебя уже есть идея с таким названием: ${id} «${title}». Развить её или обновить этой? Прежняя версия останется в истории.`
+        : `Похоже на твою идею ${id} «${title}». Развить её или сохранить новую отдельно?`, [[
+        { text: "🧬 Развить её", data: { evolve: id } },
+        { text: exact ? "Обновить этой" : "💾 Сохранить отдельно", data: { save: shown } }
+      ]]);
+    } catch (error) {
+      logger.error("Idea bank command error:", error);
+      return send(chatId, "Банк идей сейчас недоступен. Попробуй позже.");
+    }
+  }
+
+  // Work of a press that needs no model, in the chat's queue and under the presser's session.
+  function pressTask(query, work) {
+    const msg = callbackMessage(query);
+
+    return enqueueChatTask(msg.chat.id, () => withMessageAuth(msg, () => {
+      if (messageAuthorized(msg)) return work(msg);
+    }));
   }
 
   // /frame and /taste, and the buttons under them.
@@ -990,7 +1048,10 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
     // A press under a reply with ideas is the words a person would type. Saving or growing an idea also says that the
     // spark behind it was a good one, when the chat still has one.
     ideasButton(query, entry) {
-      const { text } = entry.data;
+      const { text, save } = entry.data;
+
+      if (save) return { run: () => pressTask(query, () => saveShown(query, save)) };
+
       const kind = text.startsWith("сохрани") ? "save" : text.startsWith("развей") ? "develop" : null;
 
       return { run: () => {
@@ -998,13 +1059,16 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
         return answerWithAi(bot, callbackMessage(query), text);
       } };
     },
+    // The answer to "похоже на твою идею": develop the saved one or keep the new one too.
+    similarButton(query, entry) {
+      const { evolve, save } = entry.data;
+
+      return { run: () => pressTask(query, (msg) => (evolve ? workOnIdeas("evolve", msg, evolve) : saveShown(query, save, { force: true }))) };
+    },
     // The buttons under /frame and /taste.
     profileButton(query, entry) {
       const { preset, clear } = entry.data;
-      const msg = callbackMessage(query);
-      const run = (kind, argument) => ({ run: () => enqueueChatTask(msg.chat.id, () => withMessageAuth(msg, () => {
-        if (messageAuthorized(msg)) return profileCommand(kind, msg, argument);
-      })) });
+      const run = (kind, argument) => ({ run: () => pressTask(query, (msg) => profileCommand(kind, msg, argument)) });
 
       if (clear) return run(clear, RESET_WORDS[0]);
 
@@ -1026,11 +1090,7 @@ function createIdeaCommands({ bot, keyboard, rng = systemRng, store = getStore, 
       }
 
       if (view === "frame") {
-        const asked = callbackMessage(query);
-
-        return { run: () => enqueueChatTask(chatId, () => withMessageAuth(asked, () => {
-          if (messageAuthorized(asked)) return profileCommand("frame", asked, "");
-        })) };
+        return { run: () => pressTask(query, (msg) => profileCommand("frame", msg, "")) };
       }
 
       const recent = history.recent(chatId);

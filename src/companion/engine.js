@@ -17,9 +17,10 @@ const {
 const { resolvePersona, usesCompanionEngine } = require("./persona");
 const { getStore } = require("./store");
 const { withHint } = require("./hints");
-const { fallbackReply } = require("./outcomes");
+const { DONE, fallbackReply } = require("./outcomes");
 const { toolsFor, createToolContext, executeTool, recentFacts } = require("./tools");
 const { digestFor } = require("../ideas/bank");
+const { renderPresented } = require("../ideas/present");
 
 // One reply of an engine character (ideas or companion): the model may call that character's functions (ideas:
 // spark, idea bank, memory, reminders; companion: dice, character, games, memory, reminders) a few times before it
@@ -27,6 +28,11 @@ const { digestFor } = require("../ideas/bank");
 
 const TOOL_BLOCK_MS = 10 * 60 * 1000;
 const MAX_CALLS_PER_ROUND = 6;
+
+// Ideas shown through ideas_present are the whole reply, so the model is not asked (and paid for) once more just to
+// say "готово". Any other call in the same round, or a refusal, still needs its words.
+const SILENT_TOOLS = new Set(["ideas_present", "memory_save"]);
+const IDEAS_TOOL = "ideas_present";
 
 // A model without tool support answers 404/400 "no endpoints support tool use". Remember that for a while
 // instead of paying for one failed request per message.
@@ -96,10 +102,17 @@ async function runCompletion({ memory, history, currentTurn, turn, useTools, too
     });
 
     if (!useTools || forceAnswer || !reply.toolCalls.length) {
-      return { text: reply.text.trim(), system };
+      return { text: reply.text.trim(), system, presented: context.presented };
     }
 
     messages.push(reply.assistantMessage);
+    const presentedBefore = context.presented;
+    const firstOutcome = turn.outcomes.length;
+
+    // Presenting again in a later round replaces what was shown before it.
+    if (reply.toolCalls.some((call) => call.function.name === IDEAS_TOOL)) {
+      context.presented = [];
+    }
 
     for (const [index, call] of reply.toolCalls.entries()) {
       let result;
@@ -116,8 +129,23 @@ async function runCompletion({ memory, history, currentTurn, turn, useTools, too
       messages.push({ role: "tool", tool_call_id: call.id, name: call.function.name, content: JSON.stringify(result) });
     }
 
+    if (!context.presented.length) {
+      context.presented = presentedBefore;
+    } else if (turn.outcomes.slice(firstOutcome).every(({ name, ok }) => ok && SILENT_TOOLS.has(name))
+      && reply.toolCalls.some((call) => call.function.name === IDEAS_TOOL)) {
+      return { text: "", system, presented: context.presented };
+    }
+
     turn.onRound?.();
   }
+}
+
+// The reply around presented ideas: the ideas as the code writes them, then what the model still had to say. A model
+// that lists the ideas once more in its text is not repeated, but an unresolved refusal is never lost.
+function presentedReply({ presented, text }, outcomes) {
+  const note = text && !presented.some(({ ideas }) => ideas.some(({ title }) => text.includes(title))) ? text : fallbackReply(outcomes);
+
+  return [renderPresented(presented), note === DONE ? "" : note].filter(Boolean).join("\n\n");
 }
 
 async function askCompanion(chatId, text, from, chat = {}) {
@@ -176,6 +204,11 @@ async function askCompanion(chatId, text, from, chat = {}) {
     ], { tools: useTools ? toolSet.definitions : undefined, toolChoice: "none" });
 
     reply = retried.text.trim() || reply;
+  }
+
+  if (result.presented.length) {
+    reply = presentedReply(result, turn.outcomes);
+    chat.onIdeas?.(result.presented.flatMap((block) => block.ideas));
   }
 
   if (!reply) {

@@ -61,6 +61,54 @@ function score(idea, tokens) {
   return tokens.filter((token) => haystack.includes(token)).length;
 }
 
+function cleanTags(tags) {
+  return [...new Set(tags.map((tag) => tag.replace(/^#+/, "").trim().toLowerCase()).filter(Boolean))];
+}
+
+// How alike two ideas must be to count as the same one, by shared word stems (Dice, 0..1). Close titles need support
+// from the text unless they share two words; close texts are enough alone when they
+// share enough words (two short pitches of common words prove nothing). Words, not meaning: the same thought in
+// other words is not found, and that is better than nagging about ideas that only share a subject.
+const SIMILAR = { title: 0.8, sharedTitleWords: 2, supportText: 0.3, text: 0.55, sharedTextWords: 5, minWordChars: 4 };
+
+function stems(text) {
+  return new Set(searchTokens(text).filter((word) => word.length >= SIMILAR.minWordChars));
+}
+
+function likeness(a, b) {
+  const shared = [...a].filter((word) => b.has(word)).length;
+
+  return { shared, dice: a.size && b.size ? (2 * shared) / (a.size + b.size) : 0 };
+}
+
+// The person's idea most like this one: { id, title, exact }, or null. `exact` means the very same title, which
+// addIdea treats as an update of that idea.
+function findSimilar(data, scope, { title, pitch }) {
+  const list = data.ideas[scope] || [];
+  const same = list.find((idea) => titleKey(idea.title) === titleKey(title));
+
+  if (same) {
+    return { id: same.id, title: same.title, exact: true };
+  }
+
+  const [ownTitle, ownText] = [stems(title), stems(`${title} ${pitch}`)];
+  let best = null;
+
+  for (const idea of list) {
+    const titles = likeness(ownTitle, stems(idea.title));
+    const texts = likeness(ownText, stems(`${idea.title} ${idea.pitch}`));
+    const closeTitle = titles.dice >= SIMILAR.title && (titles.shared >= SIMILAR.sharedTitleWords || texts.dice >= SIMILAR.supportText);
+    const closeText = texts.dice >= SIMILAR.text && texts.shared >= SIMILAR.sharedTextWords;
+    const rank = titles.dice + texts.dice;
+
+    if ((closeTitle || closeText) && (!best || rank > best.rank)) {
+      best = { rank, idea };
+    }
+  }
+
+  return best ? { id: best.idea.id, title: best.idea.title, exact: false } : null;
+}
+
 // The shape the model (and the /ideas command) sees: no internals, dates as plain days.
 function describeIdea(idea) {
   return {
@@ -361,6 +409,8 @@ module.exports = {
   normalizeId,
   titleKey,
   describeIdea,
+  cleanTags,
+  findSimilar,
   addIdea,
   updateIdea,
   historyOf,

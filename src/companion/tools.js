@@ -170,7 +170,7 @@ const TOOL_NAMES = TOOL_DEFINITIONS.map((tool) => tool.function.name);
 // Which functions each character gets. "companion" keeps its original set; "ideas" gets its bank and spark functions
 // plus the generic memory and reminders. The list is part of the request, and executeTool refuses anything outside
 // it, so a chat of one character cannot reach the functions of another even if the model invents the call.
-const IDEA_PERSONA_TOOLS = ["idea_spark", "idea_save", "idea_list", "idea_update", "idea_get", "idea_stats", "memory_save", "memory_search", "reminder_create"];
+const IDEA_PERSONA_TOOLS = ["idea_spark", "ideas_present", "idea_save", "idea_list", "idea_update", "idea_get", "idea_stats", "memory_save", "memory_search", "reminder_create"];
 const ALL_DEFINITIONS = [...TOOL_DEFINITIONS, ...IDEA_TOOL_DEFINITIONS];
 
 function toolsFor(persona) {
@@ -188,6 +188,8 @@ function createToolContext({ chatId, userId, name = "", isGroup = false, store =
     name: sanitizeInline(name, 32),
     isGroup: Boolean(isGroup),
     now,
+    // Ideas shown through ideas_present in this reply (src/ideas/present.js).
+    presented: [],
     rng,
     allowed: allowed ? new Set(allowed) : null,
     sparks
