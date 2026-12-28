@@ -1,5 +1,7 @@
 // What `npm run desktop:build` makes in release/: an installer for the current user and one portable file. Neither is
 // signed and nothing is published from here.
+// This file must not be called electron-builder.js: cmd looks for a command in the current folder first and takes .js for
+// a program, so "electron-builder" would silently run this file in the script host of Windows.
 
 module.exports = {
   // The shortcut of the installer and app.setAppUserModelId() must agree, or Windows shows no notifications.

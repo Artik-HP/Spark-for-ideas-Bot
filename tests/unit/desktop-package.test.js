@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 const { FLAG, createAutostart } = require("../../desktop/main/autostart");
-const builder = require("../../desktop/electron-builder");
+const builder = require("../../desktop/builder.config");
 
 const DESKTOP = path.join(__dirname, "..", "..", "desktop");
 const read = (file) => fs.readFileSync(path.join(DESKTOP, file), "utf8");
@@ -65,6 +65,18 @@ test("сборка: идентификатор один и тот же, верс
   assert.deepEqual([lock.version, lock.packages[""].version], [manifest.version, manifest.version]);
   assert.equal(builder.publish, null);
   assert.match(manifest.scripts.build, /--publish never/);
+});
+
+test("команды сборки: рядом нет файла с тем же именем, который Windows запустила бы вместо программы", () => {
+  for (const folder of [DESKTOP, path.join(DESKTOP, "..")]) {
+    const files = fs.readdirSync(folder).map((name) => name.toLowerCase());
+    const { scripts } = JSON.parse(fs.readFileSync(path.join(folder, "package.json"), "utf8"));
+    const commands = Object.values(scripts).flatMap((line) => line.split(/&&|\|\|/)).map((part) => part.trim().split(/\s+/)[0].toLowerCase());
+
+    for (const command of new Set(commands)) {
+      assert.deepEqual(files.filter((name) => [".com", ".exe", ".bat", ".cmd", ".vbs", ".js", ".wsf"].some((end) => name === command + end)), [], command);
+    }
+  }
 });
 
 test("сборка: в программу входит только dist, установка не просит прав администратора и не стирает идеи", () => {

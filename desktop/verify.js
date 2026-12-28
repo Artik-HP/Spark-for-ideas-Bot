@@ -9,7 +9,7 @@ const path = require("path");
 const { promisify } = require("util");
 const { listPackage } = require("@electron/asar");
 const { launch, newProfile, pagesOf, relaunched, startWindow, until } = require("./driver");
-const { appId } = require("./electron-builder");
+const { appId } = require("./builder.config");
 const { name: packageName, version, productName } = require("./package.json");
 const { version: coreVersion } = require("../package.json");
 

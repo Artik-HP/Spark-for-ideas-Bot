@@ -14,7 +14,7 @@
   "scripts": {
     "bundle": "node build.js",
     "dev": "node build.js && electron .",
-    "build": "node build.js && electron-builder --win --publish never"
+    "build": "node build.js && electron-builder --config builder.config.js --win --publish never"
   },
   "devDependencies": {
     "electron": "45.8.2",
