@@ -38,3 +38,31 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm audit --audit-level=high
+      - run: npm audit --audit-level=high --package-lock-only
+        working-directory: desktop
+
+  # The application for Windows: goes through its window, builds the installer and installs it on this empty computer.
+  # The files stay here: releases are made by hand.
+  desktop:
+    name: Windows app
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      # Nobody downloads these files, so they are packed quickly and not tightly.
+      ELECTRON_BUILDER_COMPRESSION_LEVEL: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+      - run: npm run desktop:install
+      - run: npm run desktop:smoke
+      # The builder writes the installer twice into one file and runs it in between. An antivirus may still hold the file
+      # at the second time ("Can't open output file"), so the build has one more attempt.
+      - run: npm run desktop:build || npm run desktop:build
+      - run: npm run desktop:verify

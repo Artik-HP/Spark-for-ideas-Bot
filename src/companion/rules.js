@@ -1,4 +1,4 @@
-const crypto = require("crypto");
+const { randomInt } = require("../platform/crypto");
 
 // Game rules of the companion persona (a simplified D&D, see src/companion/prompt.md).
 // Everything here is pure: no files, no clock, no network. The model proposes changes, this module decides.
@@ -85,7 +85,7 @@ const LIMITS = {
 const systemRng = {
   // Inclusive on both ends.
   int(min, max) {
-    return crypto.randomInt(min, max + 1);
+    return randomInt(min, max);
   }
 };
 

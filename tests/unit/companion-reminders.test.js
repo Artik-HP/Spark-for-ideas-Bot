@@ -3,7 +3,8 @@ process.env.LOG_LEVEL = "silent";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { CompanionStore } = require("../../src/companion/store");
-const { cancelReminders, createAccessCheck, createReminderScheduler, formatReminder, listReminders, setDaily, cancelDaily, dailyOf } = require("../../src/companion/reminders");
+const { cancelReminders, createReminderScheduler, formatReminder, listReminders, postponeReminder, keepShownReminder, returnShownReminders, setDaily, cancelDaily, dailyOf } = require("../../src/companion/reminders");
+const { createAccessCheck } = require("../../src/services/reminderAccess");
 const { executeTool } = require("../../src/companion/tools");
 const { START, createWorld } = require("../helpers/companionFixtures");
 
@@ -301,4 +302,43 @@ test("список и отмена: только свои напоминания
   assert.equal(cancelReminders(world.store, "-5", "1"), 2);
   assert.deepEqual(listReminders(world.store, "-5", "2").map((item) => item.text), ["чужое"]);
   assert.deepEqual(listReminders(world.store, "-6", "1").map((item) => item.text), ["в другом чате"]);
+});
+
+test("показанное только на экране остаётся в файле до ответа: не повторяется, переживает перезапуск, откладывается", async () => {
+  const world = createWorld();
+  const sent = [];
+  const send = async (chatId, text, item) => {
+    sent.push(item.id);
+    return { keep: true };
+  };
+  const { id } = remind(world.ctxFor("9"), "полить цветы", 1);
+  const scheduler = createReminderScheduler({ store: world.store, send });
+
+  await scheduler.tick(START + 2 * MINUTE);
+  await scheduler.tick(START + 3 * MINUTE);
+  assert.deepEqual(sent, [id], "второй раз не приходит");
+  assert.deepEqual(listReminders(world.store, "9", "9"), [], "и в списке будущих его нет");
+
+  const reopened = new CompanionStore(world.file);
+  returnShownReminders(reopened);
+  await createReminderScheduler({ store: reopened, send }).tick(START + 4 * MINUTE);
+  assert.deepEqual(sent, [id, id], "без ответа приходит после перезапуска");
+
+  assert.equal(postponeReminder(reopened, "8", id, START + 20 * MINUTE).error, "not_found", "чужое не откладывается");
+  assert.equal(postponeReminder(reopened, "9", id, START + 20 * MINUTE).ok, true);
+  assert.deepEqual(listReminders(reopened, "9", "9").map(({ dueAt }) => dueAt), [START + 20 * MINUTE]);
+  assert.equal(cancelReminders(reopened, "9", "9", id), 1);
+});
+
+test("напоминание, которое ушло из файла, но не показалось: ждёт ответа и при десяти других", () => {
+  const world = createWorld();
+  const ctx = world.ctxFor("9");
+  const late = { id: "a1b2c3d4", chatId: "9", userId: "9", name: "Аня", text: "полить цветы", ideaId: undefined };
+
+  for (let index = 1; index <= 10; index += 1) assert.ok(remind(ctx, `дело ${index}`, index).ok);
+  keepShownReminder(world.store, late, START);
+  keepShownReminder(world.store, late, START + MINUTE);
+  assert.equal(listReminders(world.store, "9", "9").length, 10, "среди будущих его нет");
+  returnShownReminders(world.store);
+  assert.deepEqual(listReminders(world.store, "9", "9").filter(({ id }) => id === late.id), [{ id: late.id, dueAt: START, text: late.text }]);
 });

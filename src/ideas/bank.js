@@ -1,4 +1,4 @@
-const crypto = require("crypto");
+const { randomHex } = require("../platform/crypto");
 const { comparableText, searchTokens } = require("../utils/text");
 const { rankByQuery } = require("../utils/search");
 
@@ -50,7 +50,7 @@ function newId(list) {
   let id;
 
   do {
-    id = crypto.randomBytes(4).toString("hex");
+    id = randomHex(4);
   } while (list.some((idea) => idea.id === id));
 
   return id;

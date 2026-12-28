@@ -1,4 +1,4 @@
-const { sanitizeInline } = require("../utils/text");
+const { sanitizeInline, sanitizeLines } = require("../utils/text");
 
 // Arguments of a tool call are written by the model, which reads untrusted chat text.
 // Every field is checked against an explicit rule; a field nobody declared is an error, not an extra.
@@ -49,7 +49,7 @@ function parseOne(key, raw, rule) {
 
       const max = rule.max ?? 100;
       // Reading one character more than allowed tells "too long" from "exactly at the limit".
-      const clean = sanitizeInline(raw, max + 1);
+      const clean = (rule.lines ? sanitizeLines : sanitizeInline)(raw, max + 1);
       const length = Array.from(clean).length;
 
       if (length < (rule.min ?? 1)) {

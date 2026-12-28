@@ -24,7 +24,8 @@ const { getStore } = require("./companion/store");
 const { isOwner } = require("./services/access");
 const { redact } = require("./utils/redact");
 const { admitAuthenticated, admitCallback, admitMessage, messageAuthorized } = require("./handlers/guard");
-const { IDEA_BUTTONS, IDEA_COMMANDS, dateStamp, kindForButton, createIdeaCommands, startSparkCode } = require("./handlers/ideas");
+const { IDEA_BUTTONS, IDEA_COMMANDS, kindForButton, createIdeaCommands, startSparkCode } = require("./handlers/ideas");
+const { dateStamp } = require("./ideas/cards");
 const { callbackMessage, registerActions } = require("./handlers/actions");
 
 let bot;

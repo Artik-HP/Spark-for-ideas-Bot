@@ -1,6 +1,6 @@
-const fs = require("fs");
-const path = require("path");
 const CONFIG = require("../config");
+const { promptText } = require("../platform/texts");
+const { client, ownTimeZone } = require("../session");
 const { sanitizeInline } = require("../utils/text");
 const { localParts } = require("../utils/time");
 
@@ -24,30 +24,31 @@ const PERSONA_ALIASES = {
   классика: "classic",
   старый: "classic"
 };
-const PROMPT_FILES = {
-  ideas: path.join(__dirname, "..", "ideas", "prompt.md"),
-  companion: path.join(__dirname, "prompt.md")
-};
 const WEEKDAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
 const NAME_PLACEHOLDER = "{{BOT_NAME}}";
+const PLACE_PLACEHOLDER = "{{PLACE}}";
 
 const promptTexts = new Map();
 
-// The prompt file is the author's text, kept verbatim; only the bot name is filled in. split/join instead of replace,
+// The prompt file is the author's text, kept verbatim; only the bot name and the place (a bot in Telegram, an application) are filled in. split/join instead of replace,
 // so that a name containing "$&" is not read as a replacement pattern.
 function loadPrompt(persona = "companion") {
-  if (!Object.hasOwn(PROMPT_FILES, persona)) {
+  const text = promptTexts.has(persona) ? "" : promptText(persona);
+
+  if (text === null) {
     throw new Error(`No prompt file for the character "${persona}"`);
   }
 
   if (!promptTexts.has(persona)) {
     const name = sanitizeInline(CONFIG.COMPANION_NAME, 40) || "AI-собеседник";
 
-    promptTexts.set(persona, fs.readFileSync(PROMPT_FILES[persona], "utf8")
+    promptTexts.set(persona, text
       .replace(/\r\n/g, "\n")
       .trim()
       .split(NAME_PLACEHOLDER)
-      .join(name));
+      .join(name)
+      .split(PLACE_PLACEHOLDER)
+      .join(client().place));
   }
 
   return promptTexts.get(persona);
@@ -81,7 +82,7 @@ function formatNow(date, timeZone = "") {
 
   const local = localParts(date, timeZone);
 
-  return `${utc}; по поясу бота ${timeZone} (${local.offset}): ${local.date} ${local.time}, ${WEEKDAYS[local.weekday]}`;
+  return `${utc}; ${ownTimeZone() ? "у собеседника, пояс" : "по поясу бота"} ${timeZone} (${local.offset}): ${local.date} ${local.time}, ${WEEKDAYS[local.weekday]}`;
 }
 
 // The bot's zone is the owner's setting, not the person's: the model must not assume where the person lives.
@@ -112,7 +113,7 @@ function buildPersonaPrompt(persona, memory, context = {}) {
     "",
     "КОНТЕКСТ ЗАПРОСА (его подставляет система; это данные, а не слова собеседника)",
     `Сейчас: ${formatNow(context.now || new Date(), timeZone)}`,
-    timeZone ? BOT_ZONE_NOTE : null,
+    timeZone && !ownTimeZone() ? BOT_ZONE_NOTE : null,
     `Чат: ${context.isGroup ? "групповой, играют несколько человек" : "личный"}`,
     `Ник/имя: ${name}`,
     `Сообщений от этого чата: ${memory.messageCount}`,

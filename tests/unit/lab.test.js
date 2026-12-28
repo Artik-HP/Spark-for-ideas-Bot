@@ -63,6 +63,23 @@ test("lab store: second writer blocked; malformed primary recovered with origina
   assert.ok(fs.readdirSync(path.dirname(store.filename)).some((file) => file.includes("corrupt-")));
 });
 
+test("lab store: файл, который держит другая программа, не подменяется запасной копией", (t) => {
+  const { store } = setup(t);
+  const readFileSync = fs.readFileSync;
+
+  store.change(ctx, (scope) => { scope.projects.push({ id: id(), title: "first" }); });
+  store.change(ctx, (scope) => { scope.projects[0].title = "second"; });
+  store.close();
+  const held = t.mock.method(fs, "readFileSync", (name, ...rest) => {
+    if (String(name) === store.filename) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    return readFileSync(name, ...rest);
+  });
+  assert.throws(() => store.read(ctx), (error) => error.code === "EBUSY");
+  held.mock.restore();
+  assert.equal(store.read(ctx).projects[0].title, "second");
+  assert.equal(fs.readdirSync(path.dirname(store.filename)).some((file) => file.includes("corrupt-")), false);
+});
+
 test("lab store: no backup means safe refusal; failed publish preserves committed state", (t) => {
   const { store } = setup(t);
   fs.writeFileSync(store.filename, "broken");

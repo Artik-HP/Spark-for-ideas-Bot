@@ -1,4 +1,4 @@
-const crypto = require("crypto");
+const { sha256, sha256Hex } = require("../platform/crypto");
 const { SPARK_POOLS, MODE_POOLS, TECHNIQUES } = require("./catalog");
 const { INGREDIENTS, INGREDIENT_POOLS } = require("./spark");
 const LEDGER = require("./ledger.json");
@@ -90,7 +90,7 @@ function fromBase64(body) {
 }
 
 function checkOf(salt, body) {
-  const hash = crypto.createHash("sha256").update(`${salt}:${body}`).digest();
+  const hash = sha256(`${salt}:${body}`);
   const bits = (hash[0] << 4) | (hash[1] >> 4);
 
   return ALPHABET[bits >> 6] + ALPHABET[bits & 63];
@@ -222,7 +222,7 @@ function v2BodyLength(pools, techniqueCount) {
 function v2Fingerprint(pools, techniqueIds) {
   const catalog = { pools: INGREDIENTS.map((name) => pools[INGREDIENT_POOLS[name]] || []), techniques: techniqueIds };
 
-  return crypto.createHash("sha256").update(JSON.stringify(catalog)).digest("hex");
+  return sha256Hex(JSON.stringify(catalog));
 }
 
 const V2_BODY_LENGTH = v2BodyLength(V2_POOLS, V2_TECHNIQUE_IDS.length);

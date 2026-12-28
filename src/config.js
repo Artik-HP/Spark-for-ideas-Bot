@@ -1,5 +1,6 @@
-const path = require("path");
+const { environment, projectFile, resolvePath, sameFile } = require("./platform/environment");
 const logger = require("./utils/logger");
+const { SECRET_NAMES, hideSecrets } = require("./utils/redact");
 const { parseBoolean } = require("./utils/parse");
 const { isValidTimeZone } = require("./utils/time");
 
@@ -7,6 +8,9 @@ const ACCOUNT_ASSISTANT_MODES = ["approval", "auto", "dry-run"];
 const COMPANION_PERSONAS = ["ideas", "companion", "classic"];
 const BOT_TOKEN_PATTERN = /^\d{5,}:[\w-]{20,}$/;
 const CHAT_ID_PATTERN = /^-?\d+$/;
+// Models that used to be the default of OPENROUTER_AUDIO_MODEL and no longer do the job: a text-only one and one that
+// OpenRouter has withdrawn (404). An old .env that still names them gets the current default.
+const RETIRED_AUDIO_MODELS = new Set(["thedrummer/cydonia-24b-v4.1", "google/gemini-2.5-flash"]);
 const BYTES_PATTERN = /^(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)?$/i;
 const BYTES_UNITS = { b: 1, kb: 1024, mb: 1024 ** 2, gb: 1024 ** 3 };
 const PLACEHOLDER_PATTERN =
@@ -97,7 +101,7 @@ function readList(env, name) {
     .filter(Boolean);
 }
 
-const MODEL_SLUG = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._:-]+$/;
+const MODEL_SLUG = /^~?[A-Za-z0-9._-]+\/[A-Za-z0-9._:-]+$/;
 
 function readModelList(env, name, warn) {
   const models = [];
@@ -198,20 +202,20 @@ function readTimeZone(env, name, warn) {
   return "";
 }
 
-function buildConfig(env = process.env, warn = logger.warn) {
+function buildConfig(env = environment(), warn = logger.warn) {
   const memoryFile = clean(env, "MEMORY_FILE")
-    ? path.resolve(clean(env, "MEMORY_FILE"))
-    : path.join(__dirname, "..", "memory.json");
+    ? resolvePath(clean(env, "MEMORY_FILE"))
+    : projectFile("memory.json");
   const owner = {
     botToBot: readChatId(env, ["BOT_TO_BOT_OWNER_CHAT_ID"], warn),
     accountAssistant: readChatId(env, ["ACCOUNT_ASSISTANT_OWNER_CHAT_ID"], warn),
     generic: readChatId(env, ["BOT_OWNER_CHAT_ID"], warn),
     legacy: readChatId(env, ["OWNER_CHAT_ID"], warn)
   };
-  const defaultAudioModel = "google/gemini-2.5-flash";
+  const defaultAudioModel = "google/gemini-3.5-flash-lite";
   let audioModel = readString(env, "OPENROUTER_AUDIO_MODEL", defaultAudioModel, warn);
-  if (audioModel === "thedrummer/cydonia-24b-v4.1") {
-    warn(`OPENROUTER_AUDIO_MODEL: прежняя модель поддерживает только текст; используется ${defaultAudioModel}.`);
+  if (RETIRED_AUDIO_MODELS.has(audioModel)) {
+    warn(`OPENROUTER_AUDIO_MODEL: ${audioModel} больше не расшифровывает голос; используется ${defaultAudioModel}.`);
     audioModel = defaultAudioModel;
   }
 
@@ -231,7 +235,9 @@ function buildConfig(env = process.env, warn = logger.warn) {
     OPENROUTER_RETRIES: readNumber(env, "OPENROUTER_RETRIES", 1, warn, { min: 0, max: 4, integer: true }),
     // Tokens the bot may spend on chat requests per UTC day; 0 = no limit. Counted in src/services/usage.js.
     AI_DAILY_TOKEN_BUDGET: readNumber(env, "AI_DAILY_TOKEN_BUDGET", 0, warn, { min: 0, integer: true }),
-    // The same for one person; the owner has no personal limit.
+    // The same in US dollars, by the price OpenRouter reports with each answer.
+    AI_DAILY_COST_BUDGET: readNumber(env, "AI_DAILY_COST_BUDGET", 0, warn, { min: 0 }),
+    // The token limit of one person; the owner has none.
     AI_DAILY_USER_TOKEN_BUDGET: readNumber(env, "AI_DAILY_USER_TOKEN_BUDGET", 0, warn, { min: 0, integer: true }),
     // Requests per minute from one address to the website's /api/* (0 = no limit).
     SITE_RATE_LIMIT_PER_MIN: readNumber(env, "SITE_RATE_LIMIT_PER_MIN", 60, warn, { min: 0, max: 100000, integer: true }),
@@ -269,7 +275,7 @@ function buildConfig(env = process.env, warn = logger.warn) {
     MAX_REPLY_PARTS: readNumber(env, "MAX_REPLY_PARTS", 6, warn, { min: 1, integer: true }),
 
     AI_LAB_ENABLED: readBoolean(env, "AI_LAB_ENABLED", true, warn),
-    AI_LAB_FILE: path.resolve(clean(env, "AI_LAB_FILE") || `${env.MEMORY_FILE || path.join(__dirname, "..", "memory.json")}.lab.json`),
+    AI_LAB_FILE: resolvePath(clean(env, "AI_LAB_FILE") || `${env.MEMORY_FILE || projectFile("memory.json")}.lab.json`),
     AI_LAB_MODEL: readString(env, "AI_LAB_MODEL", "", warn),
     AI_LAB_MAX_TOKENS: readNumber(env, "AI_LAB_MAX_TOKENS", 4000, warn, { min: 64, max: 16000, integer: true }),
     AI_LAB_TIMEOUT_MS: readNumber(env, "AI_LAB_TIMEOUT_MS", 60000, warn, { min: 100, max: 120000, integer: true }),
@@ -280,7 +286,7 @@ function buildConfig(env = process.env, warn = logger.warn) {
     COMPANION_NAME: readString(env, "COMPANION_NAME", productName, warn),
     COMPANION_TOOLS_ENABLED: readBoolean(env, "COMPANION_TOOLS_ENABLED", true, warn),
     COMPANION_MAX_TOOL_ROUNDS: readNumber(env, "COMPANION_MAX_TOOL_ROUNDS", 4, warn, { min: 1, max: 8, integer: true }),
-    COMPANION_FILE: path.resolve(clean(env, "COMPANION_FILE") || `${memoryFile}.rpg.json`),
+    COMPANION_FILE: resolvePath(clean(env, "COMPANION_FILE") || `${memoryFile}.rpg.json`),
     COMPANION_MAX_BYTES: readBytes(env, "COMPANION_MAX_BYTES", 5 * 1024 * 1024, warn),
     COMPANION_REMINDER_TICK_MS: readNumber(env, "COMPANION_REMINDER_TICK_MS", 10000, warn, { min: 100, max: 60000, integer: true }),
 
@@ -306,7 +312,7 @@ function buildConfig(env = process.env, warn = logger.warn) {
     LOG_MESSAGES: readBoolean(env, "LOG_MESSAGES", false, warn),
 
     ACCOUNT_ASSISTANT_ENABLED: readBoolean(env, "ACCOUNT_ASSISTANT_ENABLED", false, warn),
-    ACCOUNT_ASSISTANT_STATE_FILE: path.resolve(clean(env, "ACCOUNT_ASSISTANT_STATE_FILE") || `${memoryFile}.account.json`),
+    ACCOUNT_ASSISTANT_STATE_FILE: resolvePath(clean(env, "ACCOUNT_ASSISTANT_STATE_FILE") || `${memoryFile}.account.json`),
     ACCOUNT_ASSISTANT_MODE: readEnum(env, "ACCOUNT_ASSISTANT_MODE", ACCOUNT_ASSISTANT_MODES, "approval", warn),
     ACCOUNT_ASSISTANT_AUTO_ALLOW_ANY: readBoolean(env, "ACCOUNT_ASSISTANT_AUTO_ALLOW_ANY", false, warn),
     ACCOUNT_ASSISTANT_OWNER_CHAT_ID: owner.accountAssistant || owner.generic || owner.legacy,
@@ -326,14 +332,41 @@ function buildConfig(env = process.env, warn = logger.warn) {
   };
 }
 
-const CONFIG = buildConfig();
-logger.configure(CONFIG);
+// One object for the whole process: every module reads its settings from here at the moment it needs them.
+const CONFIG = {};
+
+function apply(config) {
+  Object.assign(CONFIG, config);
+  logger.configure(CONFIG);
+  hideSecrets(SECRET_NAMES.map((name) => config[name]));
+}
+
+apply(buildConfig());
+
+// For an application that has no environment of its own (desktop/): the same names, the same checks, and it may be called
+// again to change settings on the go. File paths and history sizes are read once, when the stores are loaded, so
+// an application calls this before it requires src/core.js.
+function configure(values, warn = logger.warn) {
+  apply(buildConfig(values, warn));
+}
+
+// What is wrong with an OpenRouter key, or null. Never repeats the key itself: it may be a real one with a typo.
+function openRouterKeyProblem(key) {
+  if (!key) {
+    return "OPENROUTER_API_KEY не задан (ключ создаётся на openrouter.ai/keys)";
+  }
+
+  if (isPlaceholder(key)) {
+    return "OPENROUTER_API_KEY содержит заглушку, а не ключ";
+  }
+
+  return /\s/.test(key) ? "OPENROUTER_API_KEY содержит пробелы или переводы строк" : null;
+}
 
 function validateConfig(config = CONFIG) {
   const problems = [];
   if (config.ACCOUNT_ASSISTANT_STATE_FILE && config.MEMORY_FILE) {
-    const canonical = (file) => process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file);
-    if ([config.MEMORY_FILE, `${config.MEMORY_FILE}.bak`].some((file) => canonical(file) === canonical(config.ACCOUNT_ASSISTANT_STATE_FILE))) {
+    if ([config.MEMORY_FILE, `${config.MEMORY_FILE}.bak`].some((file) => sameFile(file, config.ACCOUNT_ASSISTANT_STATE_FILE))) {
       problems.push("ACCOUNT_ASSISTANT_STATE_FILE должен отличаться от MEMORY_FILE и его резервной копии");
     }
   }
@@ -346,12 +379,10 @@ function validateConfig(config = CONFIG) {
     problems.push("BOT_TOKEN имеет неверный формат (ожидается вид 123456789:AAH...)");
   }
 
-  if (!config.OPENROUTER_API_KEY) {
-    problems.push("OPENROUTER_API_KEY не задан (ключ создаётся на openrouter.ai/keys)");
-  } else if (isPlaceholder(config.OPENROUTER_API_KEY)) {
-    problems.push(`OPENROUTER_API_KEY содержит заглушку «${config.OPENROUTER_API_KEY}», а не ключ`);
-  } else if (/\s/.test(config.OPENROUTER_API_KEY)) {
-    problems.push("OPENROUTER_API_KEY содержит пробелы или переводы строк");
+  const keyProblem = openRouterKeyProblem(config.OPENROUTER_API_KEY);
+
+  if (keyProblem) {
+    problems.push(keyProblem);
   }
 
   if (problems.length) {
@@ -359,10 +390,11 @@ function validateConfig(config = CONFIG) {
   }
 }
 
-module.exports = {
-  ...CONFIG,
+module.exports = Object.assign(CONFIG, {
+  configure,
   validateConfig,
   buildConfig,
+  openRouterKeyProblem,
   isPlaceholder,
   parseBoolean
-};
+});

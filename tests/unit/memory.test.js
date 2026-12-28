@@ -342,3 +342,42 @@ test("производительность: remember на большом хра�
   memory.flushMemory();
   assert.ok(fs.statSync(file).size > 1_000_000);
 });
+
+test("renamePerson: новое имя заменяет старое и в заметках, пустое убирает", () => {
+  const { file } = tempMemory();
+  const memory = loadMemory(file);
+  const nameNotes = () => memory.getUserMemory(1).personalNotes.filter((note) => /Аня|Борис/.test(note));
+
+  memory.renamePerson(1, "Аня");
+  memory.renamePerson(1, "Борис");
+  assert.equal(memory.getUserMemory(1).nickname, "Борис");
+  assert.equal(nameNotes().length, 1);
+  assert.match(nameNotes()[0], /Борис/);
+  memory.renamePerson(1, "");
+  assert.deepEqual([memory.getUserMemory(1).nickname, nameNotes().length], [null, 0]);
+});
+
+// `times` readings of the file fail as if an antivirus program held it.
+function holdFile(t, file, times) {
+  const readFileSync = fs.readFileSync;
+  let left = times;
+
+  t.mock.method(fs, "readFileSync", (name, ...rest) => {
+    if (String(name) === file && left-- > 0) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    return readFileSync(name, ...rest);
+  });
+}
+
+test("файл, который держит другая программа, не считается повреждённым", (t) => {
+  const { dir, file } = tempMemory();
+
+  fs.writeFileSync(file, JSON.stringify({ 1: { messages: [{ role: "user", content: "привет" }] } }));
+
+  holdFile(t, file, Infinity);
+  assert.throws(() => loadMemory(file), (error) => error.code === "EBUSY");
+  assert.deepEqual(fs.readdirSync(dir).filter((name) => name.includes(".corrupt-")), []);
+  t.mock.restoreAll();
+
+  holdFile(t, file, 2);
+  assert.equal(loadMemory(file).getUserMemory(1).messages.length, 1, "занят на мгновение: читается со следующей попытки");
+});

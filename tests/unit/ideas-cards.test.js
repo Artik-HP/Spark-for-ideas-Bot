@@ -47,7 +47,7 @@ test("D5: сбой генератора — прежний текст «Искр
 
     bot.sent.length = 0;
     await commands.command("spark", await signedMessage(auth, 701, "/spark"));
-    assert.deepEqual(bot.sent.map((entry) => entry.text), [handlers.SPARK_FAILED]);
+    assert.deepEqual(bot.sent.map((entry) => entry.text), [require("../../src/ideas/cards").SPARK_FAILED]);
   }
 });
 

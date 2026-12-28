@@ -73,6 +73,20 @@ test("дневной бюджет: до лимита запросы идут, п
   assert.equal(meter.snapshot().budgetLeft, 0);
 });
 
+test("дневной лимит в долларах: по цене из ответа, вместе с лимитом токенов", () => {
+  let costBudget = 0.5;
+  const meter = createUsageMeter({ costBudget: () => costBudget });
+
+  meter.record("m", { total_tokens: 10, cost: 0.4 });
+  meter.assertBudget();
+  meter.record("m", { total_tokens: 10, cost: 0.1 });
+  assert.throws(() => meter.assertBudget(), (error) => error.code === "AI_BUDGET_EXCEEDED");
+  assert.equal(meter.snapshot().costBudget, 0.5);
+
+  costBudget = 0;
+  assert.doesNotThrow(() => meter.assertBudget(), "0 — без лимита");
+});
+
 test("ограничение частоты: окно на адрес, Retry-After, 0 — без лимита, память ограничена", () => {
   let now = 0;
   const limiter = createRateLimiter({ limit: 2, windowMs: 1000, maxKeys: 3, now: () => now });

@@ -2,7 +2,7 @@ const CONFIG = require("../config");
 const fs = require("fs");
 const { LabService } = require("./service");
 const { id, scopeKey } = require("./store");
-const { cutSafely, splitMessage } = require("../utils/text");
+const { splitMessage } = require("../utils/text");
 const { safeHandler } = require("../utils/safe");
 const bank = require("../ideas/bank");
 const { BANK_ENABLED } = require("../ideas/commands");
@@ -14,57 +14,14 @@ const { getStore } = require("../companion/store");
 const { admitCallback, admitMessage } = require("../handlers/guard");
 const { claimIncomingMessage, isAddressedToThisBot } = require("../services/telegram");
 const schema = require("./schemas");
+const { CRITIQUE_REQUEST, LAB_ERRORS, bankIdeaRequest, formatExamples, formatPlan, labIdeaForBank, sparkRequest } = require("./texts");
 const logger = require("../utils/logger");
 const { AsyncLocalStorage } = require("async_hooks");
 const { auth, runWithLease } = require("../services/auth");
 const { AI_LIMIT_MESSAGES } = require("../services/usage");
 const { requestLabCompletion } = require("../services/openrouter");
 
-const ERRORS = {
-  LAB_BUSY: "Уже выполняется операция. Дождись результата или нажми «Отмена».",
-  LAB_CAPACITY: "Сейчас выполняются четыре AI-задачи. Попробуй позже.",
-  LAB_QUOTA: "Достигнут дневной лимит генераций лаборатории (сутки UTC).",
-  LAB_DUPLICATE: "Это действие уже обработано. Повторного запроса не было.",
-  LAB_NOT_FOUND: "Объект не найден в твоей лаборатории.",
-  LAB_CANCELLED: "Операция отменена. Отправленный провайдеру запрос мог быть оплачен.",
-  LAB_REQUEST_UNKNOWN: "Результат запроса неизвестен. Провайдер мог учесть запрос. Автоматического повтора не было.",
-  LAB_STORE_LOCKED: "Хранилище лаборатории занято другим процессом или требует проверки владельца.",
-  LAB_LESSON_NOT_SOLVED: "Этот переход сейчас недоступен. Открой текущий урок.",
-  LAB_STORE_LIMIT: "Достигнут лимит: 30 объектов каждого типа или 100 попыток на трек. Удали ненужные данные.",
-  LAB_STORE_SIZE: "Хранилище заполнено. Экспортируй и удали ненужные проекты.",
-  LAB_INCOMPLETE_REPLY: "Ответ модели не завершён. Готовый результат не сохранён. Новая генерация требует нового действия.",
-  LAB_SPARK_FAILED: "Искра не загорелась. Опиши задачу словами или попробуй ещё раз."
-};
 const button = (label, action, entityId = null, value = null) => ({ label, action, entityId, value });
-
-// A plan and tool examples as people read them; the project export keeps the JSON. Long screens are split by screen().
-const numbered = (items) => items.map((item, index) => `${index + 1}. ${item}`).join("\n");
-function formatPlan(plan) {
-  return [`Вход: ${plan.input}`, `Обработка: ${plan.processing}`, `Результат: ${plan.output}`,
-    `Задачи:\n${numbered(plan.tasks)}`, `Критерии приёмки:\n${numbered(plan.acceptance)}`, `Демо: ${plan.demo}`].join("\n");
-}
-function formatExamples(examples) {
-  return examples.map((example) => `${example.input} → ${example.output}`).join("\n");
-}
-
-// A lab idea as an entry of the idea bank, without AI: the title, the gist from the problem and the result, the first
-// MVP item as the next step, the tag "лаборатория". Cut to the bank's limits like any other saved idea.
-function labIdeaForBank(idea) {
-  const { IDEA_LIMITS } = bank;
-
-  return {
-    title: cutSafely(idea.title, IDEA_LIMITS.titleChars).trim(),
-    pitch: cutSafely(`${idea.problem} Результат: ${idea.output}`, IDEA_LIMITS.pitchChars).trim(),
-    tags: ["лаборатория"],
-    next: idea.mvp?.[0] ? cutSafely(idea.mvp[0], IDEA_LIMITS.nextChars).trim() : ""
-  };
-}
-
-// The request for three program ideas around an idea of the bank: its title, gist and step, nothing else of the chat.
-function bankIdeaRequest(idea) {
-  return [`Три варианта небольшой программы вокруг идеи из моего банка идей.`, `Идея: ${idea.title}`, `Суть: ${idea.pitch}`,
-    idea.next_step ? `Ближайший шаг: ${idea.next_step}` : null].filter(Boolean).join("\n");
-}
 
 const BANK_REFUSALS = {
   too_many_ideas: "В банке уже максимум идей. Удали ненужные: /ideas del код.",
@@ -236,7 +193,7 @@ class LabTelegram {
       logger.warn("Lab action failed", { name: error.name,
         code: /^[A-Z0-9_]{1,40}$/.test(error.code || "") ? error.code : null,
         reason: /^LAB_[A-Z_]+$/.test(error.message) ? error.message : null });
-      await this.bot.sendMessage(ctx.chatId, ERRORS[error.message] || AI_LIMIT_MESSAGES[error.code] ||
+      await this.bot.sendMessage(ctx.chatId, LAB_ERRORS[error.message] || AI_LIMIT_MESSAGES[error.code] ||
         (error.status ? `AI-запрос не завершён (HTTP ${error.status}). Повтора не было.` :
           "Не удалось обработать данные. Проверь формат и ограничения. Незавершённый результат не выдан как готовый. /lab — открыть меню."));
     }
@@ -385,7 +342,7 @@ class LabTelegram {
         try { drawn = sparkHistory.draw(ctx.chatId, systemRng); } catch { drawn = null; }
         if (!drawn?.ok) throw new Error("LAB_SPARK_FAILED");
         const card = `${formatSpark(drawn.sparks[0])}\n${formatTechnique(drawn.technique)}`;
-        this.session(ctx, { mode: "spark_preview", request: `Три идеи небольших программ вокруг случайной искры.\n${card}` });
+        this.session(ctx, { mode: "spark_preview", request: sparkRequest(card) });
         return this.screen(ctx, `🎲 Искра\n${card}\n\nСделать три идеи программ вокруг этой искры? 1 генерация.`,
           [button("Сделать 3 идеи", "spark_ideas"), button("🎲 Другая искра", "lab_spark"), BACK]);
       }
@@ -437,7 +394,7 @@ class LabTelegram {
           this.session(ctx, { mode: "tool_preview", spec }); return this.toolPreview(ctx, spec);
         }
         await this.progress(ctx);
-        const plan = await this.service.plan(ctx, eventId, source.idea, action.action === "critique" ? "Выяви слабые стороны и проверки гипотез, включи их в tasks и acceptance" : "План первой версии");
+        const plan = await this.service.plan(ctx, eventId, source.idea, action.action === "critique" ? CRITIQUE_REQUEST : "План первой версии");
         if (entityId) this.service.store.change(ctx, (scope) => { scope.projects.find((item) => item.id === entityId).plan = plan; });
         this.session(ctx, { mode: "idea_selected", idea: source.idea, plan, projectId: entityId });
         return this.selectedIdea(ctx, source.idea, plan, entityId);
@@ -580,9 +537,7 @@ class LabTelegram {
 
   // The person's lab for /export, the same content as «Экспорт лаборатории»; nothing when the lab was never used.
   exportData(userId) {
-    if (!fs.existsSync(this.service.store.filename)) return undefined;
-    const data = JSON.parse(this.service.exportAll({ chatId: userId, userId }));
-    return [data.projects, data.tracks, data.experiments, data.artifacts].some((list) => list.length) ? data : undefined;
+    return this.service.exportData({ chatId: userId, userId });
   }
 
   lifecycleHooks() {
@@ -609,4 +564,4 @@ function registerLab(bot) {
   return lab;
 }
 
-module.exports = { registerLab, LabTelegram, formatPlan, formatExamples, labIdeaForBank, bankIdeaRequest };
+module.exports = { registerLab, LabTelegram };

@@ -17,25 +17,29 @@ function jsonReply(reply) {
   return value;
 }
 
+function ideaValue(idea) {
+  return { title: text(idea.title, 120), problem: text(idea.problem),
+    audience: text(idea.audience), input: text(idea.input), output: text(idea.output), mvp: list(idea.mvp, 3, 5),
+    stack: text(idea.stack), effort: text(idea.effort), validation: text(idea.validation),
+    limitations: text(idea.limitations), monetization: text(idea.monetization) };
+}
+
 function ideasReply(reply) {
   const value = jsonReply(reply);
   if (!Array.isArray(value.ideas) || value.ideas.length !== 3) throw new Error("LAB_INVALID_DATA");
-  const ideas = value.ideas.map((idea) => ({ title: text(idea.title, 120), problem: text(idea.problem),
-    audience: text(idea.audience), input: text(idea.input), output: text(idea.output), mvp: list(idea.mvp, 3, 5),
-    stack: text(idea.stack), effort: text(idea.effort), validation: text(idea.validation),
-    limitations: text(idea.limitations), monetization: text(idea.monetization) }));
+  const ideas = value.ideas.map(ideaValue);
   if (new Set(ideas.map((idea) => idea.title.toLowerCase())).size !== 3) throw new Error("LAB_INVALID_DATA");
   return ideas;
 }
 
-function planReply(reply) {
-  const value = jsonReply(reply);
+function planValue(value) {
   return { input: text(value.input), processing: text(value.processing), output: text(value.output),
     tasks: list(value.tasks), acceptance: list(value.acceptance), demo: text(value.demo) };
 }
 
-function artifactReply(reply, kind) {
-  const value = jsonReply(reply);
+const planReply = (reply) => planValue(jsonReply(reply));
+
+function artifactValue(value, kind) {
   if (value.kind !== kind || !["html", "node"].includes(kind)) throw new Error("LAB_INVALID_DATA");
   const code = text(value.code, 48000);
   if (kind === "html" && (!/<!doctype html>/i.test(code) || !/<\/html>\s*$/i.test(code))) {
@@ -51,6 +55,8 @@ function artifactReply(reply, kind) {
     examples: value.examples.map((example) => ({ input: text(example.input), output: text(example.output) })),
     validation: text(value.validation), validationStatus: "format_checked_not_executed" };
 }
+
+const artifactReply = (reply, kind) => artifactValue(jsonReply(reply), kind);
 
 function reviewReply(reply, attemptId, lessonId) {
   const value = jsonReply(reply);
@@ -73,4 +79,4 @@ function compare(textValue, criteria) {
   return result;
 }
 
-module.exports = { text, list, jsonReply, ideasReply, planReply, artifactReply, reviewReply, compare };
+module.exports = { text, list, jsonReply, ideaValue, ideasReply, planValue, planReply, artifactValue, artifactReply, reviewReply, compare };

@@ -1,4 +1,4 @@
-const crypto = require("crypto");
+const { randomBytes } = require("../platform/crypto");
 
 // Seeded randomness for the Spark Engine. A draw from a seed is a pure function of that seed and the options: the same
 // seed always gives the same spark. The daily challenge uses it (one spark for everybody on one day), and the website
@@ -6,7 +6,7 @@ const crypto = require("crypto");
 // still shared by its code (src/ideas/code.js), which does not depend on the generator at all.
 //
 // The generator is sfc32 seeded through cyrb128, both public domain, small and statistically decent. It is NOT
-// cryptographic: nobody gains anything by predicting a spark. Fresh seeds come from crypto.randomBytes.
+// cryptographic: nobody gains anything by predicting a spark. Fresh seeds come from randomBytes.
 
 const SEED_PATTERN = /^[a-z0-9]{4,24}$/;
 const SEED_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789";
@@ -92,7 +92,7 @@ function normalizeSeed(raw) {
 // Six characters without look-alikes (no l, 1, o, 0): easy to retype from a phone. 256 is a multiple of the 32-letter
 // alphabet, so `byte % 32` has no bias.
 function randomSeed(length = SEED_LENGTH) {
-  return Array.from(crypto.randomBytes(length), (byte) => SEED_ALPHABET[byte % SEED_ALPHABET.length]).join("");
+  return Array.from(randomBytes(length), (byte) => SEED_ALPHABET[byte % SEED_ALPHABET.length]).join("");
 }
 
 // The seed of the daily challenge: the same for everybody on one calendar day of `timeZone`.

@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const { promisify } = require("util");
 const { AsyncLocalStorage } = require("async_hooks");
 const CONFIG = require("../config");
+const { provideSession } = require("../session");
 const { isOwner, checkRateLimit, shouldSendNotice, buildNoticeText } = require("./access");
 const scrypt = promisify(crypto.scrypt);
 const HASH_PATTERN = /^scrypt\$16384\$8\$1\$[a-f0-9]{32}\$[a-f0-9]{64}$/;
@@ -159,6 +160,8 @@ function checkContext() {
 }
 // Who the running task works for: the person whose message or button started it; null outside of any session.
 function contextUserId() { return context.getStore()?.userId ?? null; }
+// From here on the core (the engine, OpenRouter, token accounting) checks this session.
+provideSession({ checkContext, contextUserId, isOwner });
 function captureMessage(msg) {
   const userId = msg.from?.is_bot ? CONFIG.BOT_TO_BOT_OWNER_CHAT_ID : msg.from?.id;
   msg[AUTH_LEASE] = auth.capture(userId);

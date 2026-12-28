@@ -2,7 +2,7 @@ const CONFIG = require("../config");
 const logger = require("../utils/logger");
 const { ApiError } = require("../utils/errors");
 const { sanitizeInline } = require("../utils/text");
-const { checkContext } = require("../services/auth");
+const { checkContext } = require("../session");
 const { askAI, requestToolCompletion } = require("../services/openrouter");
 const {
   MAX_HISTORY_MESSAGES,
@@ -102,7 +102,7 @@ async function runCompletion({ memory, history, currentTurn, turn, useTools, too
     });
 
     if (!useTools || forceAnswer || !reply.toolCalls.length) {
-      return { text: reply.text.trim(), system, presented: context.presented };
+      return { text: reply.text.trim(), system, presented: context.presented, cut: reply.finishReason === "length" };
     }
 
     messages.push(reply.assistantMessage);
@@ -205,7 +205,10 @@ async function askCompanion(chatId, text, from, chat = {}) {
       currentTurn
     ], { tools: useTools ? toolSet.definitions : undefined, toolChoice: "none" });
 
-    reply = retried.text.trim() || reply;
+    if (retried.text.trim()) {
+      reply = retried.text.trim();
+      result.cut = retried.finishReason === "length";
+    }
   }
 
   if (result.presented.length) {
@@ -222,6 +225,8 @@ async function askCompanion(chatId, text, from, chat = {}) {
   }
 
   checkContext();
+  // The answer is not whole: it stopped at OPENROUTER_MAX_TOKENS.
+  if (result.cut) chat.onCut?.();
   remember(chatId, { role: "user", content: userContent });
   remember(chatId, { role: "assistant", content: reply });
   return reply;
