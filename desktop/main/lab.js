@@ -1,11 +1,13 @@
 const { randomUUID } = require("crypto");
-const { AppError } = require("./errors");
+const { AppError, describeFailure } = require("./errors");
 
 // The lab of the bot (src/lab/service.js) as actions of the window. The bot leads through it by messages and keeps the
 // step of a talk; here every action names the object it works on, and an idea becomes a project before anything else.
 
 const ID = { type: "custom", required: true, parse: (raw) => (/^[a-f0-9]{24}$/.test(raw) ? { ok: true, value: raw } : { ok: false, error: "id" }) };
 const FORM = "Модель ответила не по форме, поэтому результат не сохранён. Попробуй ещё раз или выбери для лаборатории модель сильнее.";
+// What one request of the lab takes (src/lab/service.js).
+const REQUEST_CHARS = 8000;
 const FORM_ERRORS = new Set(["LAB_INVALID_DATA", "LAB_INVALID_HTML", "LAB_INVALID_REVIEW"]);
 
 // The bot speaks of its buttons and commands; what differs in the window has its own sentence.
@@ -74,6 +76,17 @@ function createLab({ core, me, text, running, requireKey, perform, ideaOf, decod
     return work(event);
   });
 
+  // An experiment keeps the failures of its variants, so the daily limit is asked before it is saved.
+  const compared = (work) => paidWithKey((event) => {
+    core.openrouter.usageMeter.assertBudget();
+    return work(event);
+  });
+  const variantProblem = (error) => {
+    const [, status] = error.match(/^HTTP (\d{3})$/) || [];
+
+    return status ? describeFailure({ status: Number(status) }).message : error;
+  };
+
   // ---------------------------------------------------------------- what the window sees
 
   const describeTool = ({ id, kind, filename, instructions, examples, validation, projectId, code }) => ({ id, kind, name: filename, instructions, examples, validation, projectId, lines: code.split("\n").length });
@@ -102,7 +115,7 @@ function createLab({ core, me, text, running, requireKey, perform, ideaOf, decod
     };
   }
 
-  const describeExperiment = ({ id, spec, status, runs }) => ({ id, spec, status, runs: runs.map(({ status: state, text: reply = "", error = "", elapsedMs = null, model = "", usage = {}, checks = {} }) => ({ status: state, text: reply, error, elapsedMs, model, cost: usage.cost ?? null, tokens: usage.total_tokens ?? null, checks })) });
+  const describeExperiment = ({ id, spec, status, runs }) => ({ id, spec, status, runs: runs.map(({ status: state, text: reply = "", error = "", elapsedMs = null, model = "", usage = {}, checks = {} }) => ({ status: state, text: reply, error: variantProblem(error), elapsedMs, model, cost: usage.cost ?? null, tokens: usage.total_tokens ?? null, checks })) });
 
   function describeLab() {
     const { projects, experiments, tracks, artifacts } = service.data(ctx);
@@ -173,7 +186,8 @@ function createLab({ core, me, text, running, requireKey, perform, ideaOf, decod
         if (!wish && !project) throw new AppError("BAD_ARGUMENTS", "Опиши, что должен делать инструмент.");
 
         const source = project ? service.get(ctx, "projects", project) : null;
-        const request = [source ? JSON.stringify(source.plan || source.idea) : "", wish].filter(Boolean).join("\n\n");
+        // The words of the person go first: a plan that is too long loses its end, not them.
+        const request = [wish, source ? JSON.stringify(source.plan || source.idea) : ""].filter(Boolean).join("\n\n").slice(0, REQUEST_CHARS);
 
         return describeTool(await service.artifact(ctx, event, { kind, request, projectId: project }));
       })
@@ -184,11 +198,11 @@ function createLab({ core, me, text, running, requireKey, perform, ideaOf, decod
         task: { ...text(2000), required: true }, input: { ...text(4000), required: true }, a: { ...text(4000), required: true }, b: { ...text(4000), required: true },
         maxChars: { type: "int", min: 1, max: 48000 }, words: { type: "list", maxItems: 10, item: { type: "string", max: 100 } }, json: { type: "bool" }
       },
-      run: (spec) => paidWithKey(async (event) => describeExperiment(await service.experiment(ctx, event, service.prepareExperiment(spec))))
+      run: (spec) => compared(async (event) => describeExperiment(await service.experiment(ctx, event, service.prepareExperiment(spec))))
     },
     "lab.experiment": { spec: { id: ID }, run: ({ id }) => describeExperiment(service.get(ctx, "experiments", id)) },
     // Only the variants without a finished answer are asked again.
-    "lab.retry": { spec: { id: ID }, run: ({ id }) => paidWithKey(async (event) => {
+    "lab.retry": { spec: { id: ID }, run: ({ id }) => compared(async (event) => {
       const { spec } = service.get(ctx, "experiments", id);
 
       return describeExperiment(await service.experiment(ctx, event, spec, id));

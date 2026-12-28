@@ -1,6 +1,6 @@
 // Speech into the field: the person sees the text and decides what to do with it. The recording is turned into WAV here,
 // the one format every speech model takes, and is not kept anywhere.
-import { ask, call, CallError, shared, toast } from "./api.mjs";
+import { ask, call, CallError, on, shared, toast } from "./api.mjs";
 import { button, h, icon, replace } from "./dom.mjs";
 
 const RATE = 16000;
@@ -79,13 +79,23 @@ export function createMic(onText) {
       return;
     }
 
+    let gone = false;
     let stream;
 
+    // The device opens slowly: a second press must not open it twice, nor a hidden window be recorded.
+    recording = { finish: () => { gone = true; } };
     try {
       await call("mic.allow");
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (error) {
+      recording = null;
       toast(REASONS[error.name] || "Микрофон не включился.", { problem: true });
+      return;
+    }
+
+    if (gone) {
+      recording = null;
+      stream.getTracks().forEach((track) => track.stop());
       return;
     }
 
@@ -93,31 +103,35 @@ export function createMic(onText) {
     const parts = [];
     const clock = h("span", { class: "mic-clock", role: "timer" }, "0:00");
     const started = Date.now();
+    let keep = true;
+    const stop = (next) => {
+      if (recorder.state === "inactive") return;
+
+      keep = next;
+      recorder.stop();
+    };
     const timer = setInterval(() => {
       const seconds = Math.floor((Date.now() - started) / 1000);
 
       clock.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-      if (Date.now() - started > MAX_MS) recording?.finish();
+      if (Date.now() - started > MAX_MS) stop(true);
     }, 250);
-    const stop = (keep) => {
-      if (!recording) return;
 
+    // It also stops by itself, when the microphone is unplugged.
+    recorder.onstop = async () => {
       recording = null;
       clearInterval(timer);
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((track) => track.stop());
-        if (!keep) {
-          idle();
-          return;
-        }
-        try {
-          await recognize(await prepare(new Blob(parts, { type: recorder.mimeType })));
-        } catch (error) {
-          idle();
-          toast(error instanceof CallError ? error.message : "Запись не прочиталась. Попробуй ещё раз.", { problem: true });
-        }
-      };
-      recorder.stop();
+      stream.getTracks().forEach((track) => track.stop());
+      if (!keep) {
+        idle();
+        return;
+      }
+      try {
+        await recognize(await prepare(new Blob(parts, { type: recorder.mimeType })));
+      } catch (error) {
+        idle();
+        toast(error instanceof CallError ? error.message : "Запись не прочиталась. Попробуй ещё раз.", { problem: true });
+      }
     };
 
     recording = { finish: () => stop(true) };
@@ -126,10 +140,11 @@ export function createMic(onText) {
     replace(node, h("span", { class: "pulse", "aria-hidden": "true" }), clock, button("Готово", () => stop(true), { kind: "small primary" }), button("Отмена", () => stop(false), { kind: "small ghost" }));
   }
 
-  // The window is out of sight: nobody should be recorded without seeing it.
+  // The clock is out of sight: nobody should be recorded without seeing it.
   window.spark.onEvent(({ kind }) => {
     if (kind === "hidden") recording?.finish();
   });
+  on("left", () => recording?.finish());
   idle();
   return { node };
 }

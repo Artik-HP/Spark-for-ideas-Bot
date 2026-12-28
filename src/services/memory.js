@@ -38,9 +38,7 @@ function ensureMemoryDirectory() {
   files.makeParent(CONFIG.MEMORY_FILE);
 }
 
-function readMemoryFile(filePath) {
-  const raw = files.readText(filePath);
-
+function parseMemory(raw) {
   let parsed;
   try { parsed = JSON.parse(raw); }
   catch { throw Object.assign(new SyntaxError("Memory JSON is invalid; the original file must be preserved"), { code: "MEMORY_INVALID" }); }
@@ -69,8 +67,11 @@ function tryLoadMemoryFile(filePath, label) {
     return null;
   }
 
+  // A file that another program holds is not a damaged one: the error goes up, and nothing is moved or overwritten.
+  const raw = files.readText(filePath);
+
   try {
-    return readMemoryFile(filePath);
+    return parseMemory(raw);
   } catch (error) {
     logger.error(`Memory load error from ${label}:`, error);
     quarantineCorruptFile(filePath);
@@ -556,6 +557,28 @@ function setNickname(memory, nickname) {
   addPersonalNote(memory, `${NICKNAME_NOTE_PREFIX} ${nickname}`);
 }
 
+// The name from the settings of an application: it replaces the old one, also in the notes the model reads.
+function renamePerson(chatId, name) {
+  const memory = getUserMemory(chatId);
+  const nickname = sanitizeInline(name) || null;
+
+  if (memory.nickname === nickname) return;
+
+  if (nickname) {
+    setNickname(memory, nickname);
+  } else {
+    memory.nickname = null;
+    memory.personalNotes = memory.personalNotes.filter((note) => !note.startsWith(NICKNAME_NOTE_PREFIX));
+  }
+  scheduleSave();
+}
+
+// Leaves no copy of what was just forgotten: the file itself is written without it.
+function scrubBackup() {
+  if (!flushMemory()) throw new Error("MEMORY_NOT_SAVED");
+  files.remove(MEMORY_BACKUP_FILE);
+}
+
 function detectStyle(text) {
   const letters = text.replace(/[^a-zа-яё]/gi, "");
   const upperLetters = text.replace(/[^A-ZА-ЯЁ]/g, "");
@@ -817,6 +840,8 @@ module.exports = {
   getUserCount,
   lifecycleHooks,
   updatePersonalityMemory,
+  renamePerson,
+  scrubBackup,
   getLastMessageByRole,
   buildSystemPrompt,
   buildCurrentTurnMessage,

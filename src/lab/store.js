@@ -69,6 +69,9 @@ class LabStore {
     } catch (error) {
       if (error.code === "ENOENT" && !files.exists(`${this.filename}.bak`)) {
         this.data = { version: 1, scopes: {} };
+      } else if (error.code && error.code !== "ENOENT") {
+        // Another program holds the file: it is not a damaged one.
+        throw error;
       } else {
         // Keep the original intact if there is no verified recovery source.
         const recovered = this.readFile(`${this.filename}.bak`);

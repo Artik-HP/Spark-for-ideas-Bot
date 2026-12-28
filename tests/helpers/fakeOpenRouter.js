@@ -17,6 +17,7 @@ class FakeOpenRouter {
     this.chat = () => reply("ok");
     this.stt = () => ({ status: 200, body: { text: "привет из голосового" } });
     this.models = () => ({ status: 200, body: { data: [] } });
+    this.speechModels = () => ({ status: 200, body: { data: [] } });
     // Like the real one: only a right key is answered.
     this.key = ({ headers }) => (headers.authorization === `Bearer ${TEST_OPENROUTER_KEY}`
       ? { status: 200, body: { data: { label: "test", limit: 10, limit_remaining: 7.5, usage: 2.5, usage_daily: 0.5, is_free_tier: false } } }
@@ -83,6 +84,8 @@ class FakeOpenRouter {
       result = await this.chat(record);
     } else if (record.path.endsWith("/audio/transcriptions")) {
       result = await this.stt(record);
+    } else if (record.path.endsWith("/audio/transcriptions/models")) {
+      result = await this.speechModels(record);
     } else if (record.path.endsWith("/models")) {
       result = await this.models(record);
     } else if (record.path.endsWith("/key")) {

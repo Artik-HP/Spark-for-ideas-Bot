@@ -17,11 +17,21 @@ function load(file, data = emptyData()) {
 }
 
 test("идеи всех чатов бота сходятся в один банк, код и дата сохраняются", () => {
-  const { data, report } = load({ ideaBank: { 77: [idea()], "-100": [idea({ id: "ffffffff", title: "Чай" })] } });
-  const [tea, coffee] = data.ideas["1:1"];
+  const { data, report } = load({ ideaBank: { 77: [idea()], "-100": [idea({ id: "ffffffff", title: "Чай", saved: "2026-10-01" })] } });
+  const [coffee, tea] = data.ideas["1:1"];
 
   assert.equal(report.ideas.added, 2);
   assert.deepEqual([tea.id, coffee.id, coffee.status, new Date(coffee.updatedAt).toISOString().slice(0, 10)], ["ffffffff", "a1b2c3d4", "done", "2026-11-01"]);
+});
+
+test("порядок и место: остаются последние идеи всех чатов, а не последние в файле; строки сути сохраняются", () => {
+  const old = Array.from({ length: IDEA_LIMITS.perScope }, (_, index) => idea({ id: undefined, title: `Старая ${index}`, saved: "2025-01-01" }));
+  const { data, report } = load({ ideaBank: { 1: old, 2: [idea({ id: "00000001", title: "Свежая", saved: "2026-12-20", pitch: "краска\r\nвалики\n\n\n\nплёнка" })] } });
+  const [first] = data.ideas["1:1"];
+
+  assert.deepEqual([first.title, first.pitch], ["Свежая", "краска\nвалики\n\nплёнка"]);
+  assert.equal(data.ideas["1:1"][1].title, "Старая 0", "одного дня — в порядке файла");
+  assert.equal(report.ideas.noRoom, 1);
 });
 
 test("испорченные и подозрительные записи пропускаются, остальные остаются", () => {

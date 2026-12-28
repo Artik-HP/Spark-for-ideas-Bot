@@ -1,5 +1,5 @@
 // The frame around the screens: sections, the line about the model and today's cost, moving between screens.
-import { attempt, call, emit, on, refreshState, shared, toast } from "./api.mjs";
+import { attempt, call, emit, on, refreshState, shared } from "./api.mjs";
 import { button, h, icon, replace } from "./dom.mjs";
 import { createBankScreen } from "./screens/bank.mjs";
 import { createChatScreen } from "./screens/chat.mjs";
@@ -23,10 +23,14 @@ const tabs = document.getElementById("tabs");
 const host = document.getElementById("screens");
 const status = document.getElementById("status");
 const screens = new Map();
+let current = "";
 
 function open({ screen: wanted, ...params }) {
   // Two screens of the commands live inside another one.
   const id = { challenge: "spark", reset: "chat" }[wanted] || wanted;
+
+  if (id !== current) emit("left");
+  current = id;
 
   for (const [name, { node, tab }] of screens) {
     node.hidden = name !== id;
@@ -39,32 +43,65 @@ function open({ screen: wanted, ...params }) {
 
 const SNOOZE_MINUTES = 15;
 
-// The window is in front, so Windows shows nothing: the reminder waits here until it is answered.
-function showReminder({ text, idea }) {
-  const card = h("section", { class: "reminder-card", role: "alert" }, h("strong", {}, "Напоминание"), h("p", {}, text),
-    h("div", { class: "row" },
-      idea ? button("К идее", () => {
-        card.remove();
-        open({ screen: "bank", id: idea });
-      }, { kind: "small" }) : null,
-      button(`Через ${SNOOZE_MINUTES} минут`, () => attempt(async () => {
-        await call("reminders.add", { text, minutes: SNOOZE_MINUTES, ...(idea ? { idea } : {}) });
-        card.remove();
-      }), { kind: "small ghost" }),
-      button("Готово", () => card.remove(), { kind: "small ghost" })));
+const waitingCards = document.getElementById("reminder");
 
-  document.getElementById("reminder").append(card);
+// What came while the window was in front, where Windows shows nothing: it waits here until it is answered.
+// `answers` are [label, what to do]; the card goes away when that has worked.
+function showCard(kind, title, text, answers) {
+  const card = h("section", { class: `reminder-card ${kind}`, role: "alert" }, h("strong", {}, title), h("p", { class: "plain" }, text),
+    h("div", { class: "row" }, answers.filter(Boolean).map(([label, run], index) => button(label, () => attempt(async () => {
+      await run?.();
+      card.remove();
+    }), { kind: index ? "small ghost" : "small" }))));
+
+  waitingCards.append(card);
+}
+
+function showReminder({ id, text, idea }) {
+  // Until then the reminder is kept, and a new start of the application shows it again.
+  const done = async () => {
+    await call("reminders.cancel", { id });
+    emit("reminders");
+  };
+
+  showCard("due", "Напоминание", text, [
+    ["Готово", done],
+    idea ? ["К идее", async () => {
+      await done();
+      open({ screen: "bank", id: idea });
+    }] : null,
+    [`Через ${SNOOZE_MINUTES} минут`, async () => {
+      await call("reminders.snooze", { id, text, minutes: SNOOZE_MINUTES, ...(idea ? { idea } : {}) });
+      emit("reminders");
+    }]
+  ]);
+}
+
+function showDaily({ text, code, forgotten }) {
+  // Yesterday's is of no use beside today's.
+  waitingCards.querySelector(".daily")?.remove();
+  showCard("daily", "Искра дня", `${text}${forgotten ? `\n\nА идея «${forgotten.title}» ждёт уже ${forgotten.days} дн.` : ""}`, [
+    ["Открыть", () => open({ screen: "spark", code })],
+    forgotten ? ["К забытой идее", () => open({ screen: "bank", id: forgotten.id })] : null,
+    ["Закрыть"]
+  ]);
 }
 
 function onSystemEvent(event) {
   if (event.kind === "open") open(event.target);
   if (event.kind === "reminder") showReminder(event.reminder);
-  if (event.kind === "daily") toast(`Искра дня: ${event.text}`);
+  if (event.kind === "daily") showDaily(event);
   if (event.kind === "picture") emit("picture", event.bytes);
+  if (["reminder", "reminders", "changed"].includes(event.kind)) emit("reminders");
   if (event.kind === "changed") {
     emit("bank");
-    emit("answered");
-    emit("talk");
+    // A command in the quick window may have changed the character; the new state draws the status line too.
+    if (event.talk) {
+      attempt(refreshState);
+      emit("talk");
+    } else {
+      emit("answered");
+    }
   }
 }
 

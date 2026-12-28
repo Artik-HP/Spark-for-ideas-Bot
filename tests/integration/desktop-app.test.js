@@ -44,7 +44,9 @@ test("приложение без ключа: искра, набросок и б
 });
 
 test("ключ: проверяется до сохранения, шифруется на диске, окну видны только четыре символа", async () => {
-  await withApp({ key: "" }, async ({ call, dir }) => {
+  await withApp({ key: "" }, async ({ call, dir, or }) => {
+    await assert.rejects(call("key.set", { key: "MyMailPassword-2026-long" }), (error) => !/^HTTP/.test(error.code));
+    assert.equal(or.requests.length, 0, "пароль, вставленный по ошибке, никуда не уходит");
     await assert.rejects(call("key.set", { key: "sk-or-v1-wrong-key-0000000000" }), (error) => error.code === "HTTP_401");
     assert.equal(fs.existsSync(path.join(dir, "key.bin")), false, "неверный ключ не сохранён");
 
@@ -257,6 +259,8 @@ test("команды бота в чате: /evolve работает с банк�
     assert.match(or.chatRequests()[0].body.messages.at(-1).content, /Эволюция идеи/);
     assert.deepEqual(await call("chat.send", { text: `/ideas show ${id}` }), { open: "bank", id });
     assert.deepEqual(await call("chat.send", { text: "/spark" }), { open: "spark" });
+    const { code } = await call("spark.draw", {});
+    assert.deepEqual(await call("chat.send", { text: `/spark ${code}` }), { open: "spark", code });
     assert.match((await call("chat.send", { text: "/logout" })).text, /в приложении нет/);
     assert.equal((await call("chat.send", { text: "/style собеседник" })).persona, "companion");
     assert.equal((await call("app.state", {})).persona, "companion");
@@ -384,5 +388,196 @@ test("«О программе»: версии приложения и ядра, 
     assert.equal(about.core, "1.2.3");
     assert.equal(about.techniques, TECHNIQUES.length);
     assert.ok(about.values >= Object.values(SPARK_POOLS).flat().length);
+  });
+});
+
+test("отмена действует только на вопрос своего окна; ждущий в очереди отменяется сразу", async () => {
+  await withApp({}, async ({ app, dispatch, or }) => {
+    const from = (who, name, args = {}) => app.asWindow(who, () => dispatch(name, args));
+
+    or.chat = () => ({ ...reply("ответ главному"), delayMs: 500 });
+    const main = from(1, "chat.send", { text: "вопрос главного окна" });
+    const quick = from(2, "chat.send", { text: "вопрос быстрого окна" });
+
+    await waitFor(() => or.chatRequests().length === 1);
+    const asked = Date.now();
+    assert.equal((await from(2, "chat.cancel")).value.cancelled, true);
+    assert.equal((await quick).error.code, "CANCELLED");
+    assert.ok(Date.now() - asked < 300, "не ждёт чужого ответа");
+    assert.equal((await main).value.text, "ответ главному");
+    assert.equal(or.chatRequests().length, 1, "отменённый вопрос не ушёл и не оплачен");
+    assert.equal((await from(2, "chat.cancel")).value.cancelled, false);
+  });
+});
+
+test("оборванный ответ: окно узнаёт об этом и в чате, и в работе с текстом", async () => {
+  await withApp({}, async ({ call, or }) => {
+    const half = (finish) => () => ({ status: 200, body: { choices: [{ finish_reason: finish, message: { role: "assistant", content: "половина" } }] } });
+
+    or.chat = half("length");
+    assert.equal((await call("chat.send", { text: "расскажи" })).cut, true);
+    assert.equal((await call("text.work", { kind: "shorten", text: "слово ".repeat(900) })).cut, true);
+    assert.ok(or.chatRequests().at(-1).body.max_tokens >= 5000, "длинному тексту хватает места на ответ");
+    or.chat = half("stop");
+    assert.equal((await call("chat.send", { text: "ещё" })).cut, false);
+  });
+});
+
+test("запрос к модели: имя приложения, а не бота в Telegram; новое имя человека действует сразу", async () => {
+  await withApp({}, async ({ call, or }) => {
+    or.chat = () => reply("ок");
+    await call("settings.update", { name: "Аня" });
+    await call("chat.send", { text: "привет" });
+    await call("settings.update", { name: "Борис" });
+    await call("chat.send", { text: "кто я" });
+    const { headers, body } = or.chatRequests().at(-1);
+    const system = body.messages[0].content;
+
+    assert.match(headers["x-title"], /Windows/);
+    assert.match(system, /в приложении для Windows/);
+    assert.doesNotMatch(system, /AI-(?:бот|собеседник) в Telegram/);
+    assert.match(system, /Борис/);
+    assert.doesNotMatch(system, /Аня/);
+  });
+});
+
+test("«Забыть разговор» не оставляет сказанного и в запасных копиях", async () => {
+  await withApp({}, async ({ call, dir, or }) => {
+    let asked = 0;
+    or.chat = () => (asked++ ? reply("запомнил") : toolCall("fact_save", { text: "любит малиновый чай" }));
+    await call("chat.send", { text: "малиновый чай — моё любимое" });
+    await call("bank.save", { title: "Кофе по подписке", pitch: "Абонемент на кофе в трёх кофейнях." });
+    await call("chat.reset", {});
+    const left = fs.readdirSync(dir).map((name) => path.join(dir, name)).filter((file) => fs.statSync(file).isFile() && /малиновый/.test(fs.readFileSync(file, "utf8")));
+
+    assert.deepEqual(left, []);
+    assert.equal((await call("bank.list", {})).total, 1);
+  });
+});
+
+test("челлендж дня: оценивается та карточка, что была на экране", async () => {
+  await withApp({}, async ({ call, or }) => {
+    or.chat = () => reply("неплохо");
+    const shown = await call("challenge.today", {});
+    const yesterday = shown.at - 24 * 3600 * 1000;
+
+    await call("challenge.answer", { text: "моя идея", at: shown.at });
+    const today = or.chatRequests().at(-1).body.messages.at(-1).content;
+    assert.ok(shown.card.ingredients.every(({ value }) => today.includes(value)));
+    await call("challenge.answer", { text: "моя идея", at: yesterday });
+    assert.notEqual(or.chatRequests().at(-1).body.messages.at(-1).content, today);
+    await call("chat.send", { text: "/challenge моя идея" });
+    assert.equal(or.chatRequests().at(-1).body.messages.at(-1).content, today);
+  });
+});
+
+test("свои заметки не меняют вкус, а сохранённая идея модели меняет; строки сути остаются", async () => {
+  await withApp({ key: "" }, async ({ call }) => {
+    const signals = async () => (await call("profile.get", {})).taste.signals;
+
+    await call("spark.draw", {});
+    const { id } = await call("bank.save", { title: "Список покупок", pitch: "краска\nвалики\nплёнка" });
+    assert.equal(await signals(), 0);
+    assert.equal((await call("bank.get", { id })).idea.pitch, "краска\nвалики\nплёнка");
+    await call("bank.update", { id, pitch: "краска\nкисти" });
+    assert.equal((await call("bank.get", { id })).idea.pitch, "краска\nкисти");
+    await call("bank.save", { title: "Карта тишины", pitch: "Где в районе тихо и когда именно.", shown: true });
+    assert.equal(await signals(), 1);
+  });
+});
+
+test("тема без ключа: набросок вместо ответа; в разговоре тема видна одной строкой, а своё сообщение — целиком", async () => {
+  await withApp({ key: "" }, async ({ call }) => {
+    const answer = await call("ideas.topic", { topic: "кофейня" });
+
+    assert.deepEqual([answer.local, answer.problem.code], [true, "NO_KEY"]);
+    assert.match(answer.text, /кофейня/);
+  });
+  await withApp({}, async ({ call, or }) => {
+    or.chat = () => reply("ок");
+    await call("profile.frame", { time: "вечер", budget: "", platform: "", format: "", skills: "" });
+    await call("ideas.topic", { topic: "соседи" });
+    await call("chat.send", { text: "Придумай идеи по теме: двор\nи ещё про крышу" });
+    const mine = (await call("chat.history", {})).filter(({ role }) => role === "user");
+
+    assert.deepEqual(mine.map(({ request, text }) => [Boolean(request), text]), [[true, "Придумай идеи по теме: соседи"], [false, "Придумай идеи по теме: двор\nи ещё про крышу"]]);
+  });
+});
+
+test("напоминание на экране: без ответа возвращается после перезапуска, откладывается то же самое", async () => {
+  const first = await startApp({ key: "", answer: () => ({ keep: true }) });
+  const { dir, or } = first;
+
+  await first.call("reminders.add", { text: "полить цветы", minutes: 1 });
+  await first.app.tick(Date.now() + 2 * 60000);
+  assert.equal(first.notified.length, 1);
+  assert.deepEqual((await first.call("reminders.list", {})).list, []);
+  await first.stop({ keep: true });
+
+  const second = await startApp({ dataDir: dir, key: "", or, answer: () => ({ keep: true }) });
+
+  try {
+    await second.app.tick(Date.now() + 2 * 60000);
+    const [{ reminder }] = second.notified;
+
+    assert.equal(reminder.text, "полить цветы");
+    await second.call("reminders.snooze", { id: reminder.id, text: reminder.text, minutes: 15 });
+    assert.deepEqual((await second.call("reminders.list", {})).list.map(({ id }) => id), [reminder.id]);
+    await second.call("reminders.cancel", { id: reminder.id });
+    await second.call("reminders.snooze", { id: reminder.id, text: reminder.text, minutes: 15 });
+    assert.equal((await second.call("reminders.list", {})).list.length, 1, "показанное Windows уже не хранится: ставится новое");
+  } finally {
+    await second.stop();
+  }
+});
+
+test("переезд в другой пояс: искра дня приходит в девять по новому времени", async () => {
+  const first = await startApp({ key: "" });
+  const { dir, or } = first;
+
+  await first.call("daily.set", { time: "09:00" });
+  await first.stop({ keep: true });
+  const second = await startApp({ dataDir: dir, key: "", or, timeZone: "Asia/Tbilisi" });
+
+  try {
+    const { daily } = await second.call("reminders.list", {});
+
+    assert.equal(new Date(daily.next).toLocaleTimeString("ru", { timeZone: "Asia/Tbilisi", hour: "2-digit", minute: "2-digit" }), "09:00");
+  } finally {
+    await second.stop();
+  }
+});
+
+test("речь: свой список моделей; выбранная спрашивается первой", async () => {
+  await withApp({}, async ({ call, or }) => {
+    or.speechModels = () => ({ status: 200, body: { data: [{ id: "z/ear", name: "Ухо" }, { name: "без кода" }] } });
+    assert.deepEqual((await call("models.list", { kind: "speech" })).models, [{ id: "z/ear", name: "Ухо" }]);
+    await call("settings.update", { sttModel: "z/ear" });
+    await call("chat.transcribe", { audio: new Uint8Array([...Buffer.from("RIFF"), 36, 0, 0, 0, ...Buffer.from("WAVEfmt "), ...new Array(40).fill(0)]) });
+    assert.equal(or.sttRequests()[0].body.model, "z/ear");
+  });
+});
+
+test("выгрузка и импорт при повреждённой части: остальное не страдает, и окно знает, чего нет", async () => {
+  await withApp({ key: "" }, async ({ app, call }) => {
+    const lifecycle = require("../../src/core").lifecycle;
+    const exportData = lifecycle.exportData;
+
+    await call("bank.save", { title: "Кофе по подписке", pitch: "Абонемент на кофе в трёх кофейнях." });
+    lifecycle.exportData = async (context) => {
+      const result = await exportData(context);
+
+      return { data: result.data, failed: ["lab"] };
+    };
+    try {
+      const file = await app.files.data();
+
+      assert.deepEqual(file.unavailable, ["lab"]);
+      assert.deepEqual(JSON.parse(file.content).unavailable, ["lab"]);
+      assert.equal(app.files.import(file.content).ideas.known, 1);
+    } finally {
+      lifecycle.exportData = exportData;
+    }
+    assert.equal(app.files.import(JSON.stringify({ version: 1, ideaBank: { 1: [] }, facts: { 1: [{ text: "любит чай" }] }, dailySpark: { time: ["09:00"] } })).daily, null);
   });
 });

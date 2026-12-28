@@ -214,3 +214,39 @@ test("пояс: приложению его даёт Windows, поэтому м�
     assert.doesNotMatch(system, /Пояс бота/);
   });
 });
+
+test("лаборатория бережёт деньги: лимит проверяется до сравнения, а полная полка — до запроса", async () => {
+  const world = await startApp();
+  const { call, or, dir } = world;
+  const spec = { task: "Описание кружки", input: "синяя", a: "одной фразой", b: "списком" };
+
+  or.chat = () => failure(402);
+  const failed = await call("lab.compare", spec);
+  assert.ok(failed.runs.every(({ error }) => error && !/HTTP/.test(error)), "причина словами, а не кодом");
+
+  or.chat = () => ({ status: 200, body: { choices: [{ message: { role: "assistant", content: "ок" } }], usage: { total_tokens: 10, cost: 0.3 } } });
+  await call("settings.update", { dailyDollars: 0.25 });
+  await call("chat.send", { text: "раз" });
+  const asked = or.chatRequests().length;
+  await assert.rejects(call("lab.compare", spec), (error) => error.code === "AI_BUDGET_EXCEEDED");
+  await assert.rejects(call("lab.retry", { id: failed.id }), (error) => error.code === "AI_BUDGET_EXCEEDED");
+  assert.equal((await call("lab.list")).experiments.length, 1, "пустого сравнения не осталось");
+
+  await call("settings.update", { dailyDollars: 0 });
+  or.chat = () => said(TOOL);
+  await call("lab.tool", { kind: "html", text: "журнал посылок" });
+  await world.stop({ keep: true });
+  const file = path.join(dir, "chat.json.lab.json");
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  const scope = Object.values(data.scopes)[0];
+  scope.artifacts = Array.from({ length: 30 }, (_, index) => ({ ...scope.artifacts[0], id: index.toString(16).padStart(24, "0") }));
+  fs.writeFileSync(file, JSON.stringify(data));
+  const again = await startApp({ dataDir: dir, or, key: "" });
+
+  try {
+    await assert.rejects(again.call("lab.tool", { kind: "html", text: "ещё один" }), (error) => error.code === "LAB_STORE_LIMIT");
+    assert.equal(or.chatRequests().length, asked + 1, "лишнего запроса не было");
+  } finally {
+    await again.stop();
+  }
+});

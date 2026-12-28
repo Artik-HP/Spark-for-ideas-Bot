@@ -1,5 +1,6 @@
 // The actions of the desktop application in plain Node: the real core and stores in a temporary folder, a fake
-// OpenRouter, and a "cipher" that only turns the text around (the real one is Electron's safeStorage).
+// OpenRouter, and a "cipher" that only turns the text around (the real one is Electron's safeStorage). `answer(event)` is
+// what the window says to a notification.
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -17,7 +18,7 @@ function createCipher({ available = true } = {}) {
   };
 }
 
-async function startApp({ dataDir, key = TEST_OPENROUTER_KEY, cipher = createCipher(), or } = {}) {
+async function startApp({ dataDir, key = TEST_OPENROUTER_KEY, cipher = createCipher(), timeZone = "Europe/Kyiv", or, answer = () => undefined } = {}) {
   const openRouter = or || await new FakeOpenRouter().start();
   const dir = dataDir || fs.mkdtempSync(path.join(os.tmpdir(), "aibot-desktop-"));
   const notified = [];
@@ -30,7 +31,16 @@ async function startApp({ dataDir, key = TEST_OPENROUTER_KEY, cipher = createCip
 
   const { createApp } = require("../../desktop/main/app-api");
   const { createDispatcher } = require("../../desktop/main/ipc");
-  const app = await createApp({ dataDir: dir, cipher, timeZone: "Europe/Kyiv", baseUrl: openRouter.baseUrl, version: "test", coreVersion: "1.2.3", notify: (event) => notified.push(event) });
+  const app = await createApp({
+    dataDir: dir, cipher, timeZone, baseUrl: openRouter.baseUrl, version: "test", coreVersion: "1.2.3",
+    notify: (event) => {
+      notified.push(event);
+      return answer(event);
+    }
+  }).catch(async (error) => {
+    if (!or) await openRouter.stop();
+    throw error;
+  });
   const dispatch = createDispatcher(app.actions);
 
   require("../../src/utils/logger").configure({ LOG_LEVEL: "silent" });

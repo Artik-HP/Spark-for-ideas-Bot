@@ -12,7 +12,8 @@ function createDialogs({ files, parent, testFile }) {
   // The chosen file between "here is what it holds" and "yes, add it".
   let chosen = null;
 
-  async function save({ name, content }) {
+  // `unavailable` are the parts of the data that could not be read and are not in the file.
+  async function save({ name, content, unavailable = [] }) {
     const extension = path.extname(name).slice(1);
     const { filePath } = testFile
       ? { filePath: testFile }
@@ -26,7 +27,7 @@ function createDialogs({ files, parent, testFile }) {
       throw new AppError("NOT_WRITTEN", "Файл не записался: проверь, что папка доступна и на диске есть место.");
     }
 
-    return { saved: true, name: path.basename(filePath) };
+    return { saved: true, name: path.basename(filePath), unavailable };
   }
 
   return {

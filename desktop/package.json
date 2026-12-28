@@ -8,6 +8,9 @@
   "author": "Artik-HP",
   "license": "ISC",
   "type": "commonjs",
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "bundle": "node build.js",
     "dev": "node build.js && electron .",

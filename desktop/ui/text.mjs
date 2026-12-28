@@ -1,6 +1,20 @@
 // What a model writes is mostly plain text with a little Markdown. It becomes a list of blocks here and DOM nodes in
 // `renderText`; there is no HTML in between, so a reply cannot bring its own markup.
 
+// The text of a file: Excel in Russian writes Windows-1251, the older PowerShell writes UTF-16. The end may be cut in the
+// middle of a letter.
+export function decodeText(bytes) {
+  const [first, second] = bytes;
+  const wide = first === 0xFF && second === 0xFE ? "utf-16le" : first === 0xFE && second === 0xFF ? "utf-16be" : "";
+
+  if (wide) return new TextDecoder(wide).decode(bytes, { stream: true });
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes, { stream: true });
+  } catch {
+    return new TextDecoder("windows-1251").decode(bytes);
+  }
+}
+
 const INLINE = /\*\*([^*\n]+)\*\*|`([^`\n]+)`|(\/(?:evolve|plan|spec|mvp|project|ideas show) [0-9a-f]{8})\b/g;
 
 export function parseInline(text) {

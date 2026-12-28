@@ -2,8 +2,8 @@ const axios = require("axios");
 const files = require("../../src/platform/files");
 const { toSafeError } = require("../../src/utils/errors");
 
-// The list of models and the state of the key, straight from OpenRouter. Neither request generates anything, so
-// neither costs money. The list is kept for a day; without a connection the saved one is used.
+// The lists of models and the state of the key, straight from OpenRouter. These requests generate nothing, so they cost
+// nothing. A list is kept for a day; without a connection the saved one is used.
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TIMEOUT_MS = 20000;
@@ -38,8 +38,18 @@ function describeModel(raw) {
   };
 }
 
-function createModels({ filename, baseUrl, key, now = Date.now }) {
-  let cache = null;
+// The models that write down speech have a list of their own. Their prices are counted in seconds or in tokens, and the
+// list does not say in which, so none is shown.
+const describeSpeechModel = (raw) => (typeof raw.id === "string" ? { id: raw.id, name: String(raw.name || raw.id).slice(0, 120) } : null);
+
+const LISTS = {
+  text: { pathname: "/models", describe: describeModel },
+  speech: { pathname: "/audio/transcriptions/models", describe: describeSpeechModel }
+};
+
+// `filenames` are { text, speech }: where the lists are kept.
+function createModels({ filenames, baseUrl, key, now = Date.now }) {
+  const caches = {};
 
   async function get(pathname, headers = {}) {
     try {
@@ -49,9 +59,9 @@ function createModels({ filename, baseUrl, key, now = Date.now }) {
     }
   }
 
-  function readSaved() {
+  function readSaved(kind) {
     try {
-      const saved = JSON.parse(files.readText(filename));
+      const saved = JSON.parse(files.readText(filenames[kind]));
 
       return Array.isArray(saved.models) && Number.isFinite(saved.at) ? saved : null;
     } catch {
@@ -61,30 +71,32 @@ function createModels({ filename, baseUrl, key, now = Date.now }) {
 
   return {
     // { at, models, stale }: `stale` means that OpenRouter could not be reached and the list is an old one.
-    async list({ refresh = false } = {}) {
-      cache ||= readSaved();
+    async list({ kind = "text", refresh = false } = {}) {
+      const { pathname, describe } = LISTS[kind];
 
-      if (cache && !refresh && now() - cache.at < DAY_MS) {
-        return { ...cache, stale: false };
+      caches[kind] ||= readSaved(kind);
+
+      if (caches[kind] && !refresh && now() - caches[kind].at < DAY_MS) {
+        return { ...caches[kind], stale: false };
       }
 
       try {
-        const data = await get("/models");
-        const models = (data?.data || []).map(describeModel).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+        const data = await get(pathname);
+        const models = (data?.data || []).map(describe).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
 
         if (!models.length) throw new Error("MODELS_EMPTY");
 
-        cache = { at: now(), models };
-        files.writeFileAtomic(filename, JSON.stringify(cache));
-        return { ...cache, stale: false };
+        caches[kind] = { at: now(), models };
+        files.writeFileAtomic(filenames[kind], JSON.stringify(caches[kind]));
+        return { ...caches[kind], stale: false };
       } catch (error) {
-        if (cache) return { ...cache, stale: true };
+        if (caches[kind]) return { ...caches[kind], stale: true };
         throw error;
       }
     },
     find(id) {
-      cache ||= readSaved();
-      return cache?.models.find((model) => model.id === id) || null;
+      caches.text ||= readSaved("text");
+      return caches.text?.models.find((model) => model.id === id) || null;
     },
     // Asks OpenRouter about a key. 401 (thrown as an ApiError) means the key is wrong.
     async checkKey(value = key()) {

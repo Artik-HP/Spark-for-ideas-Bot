@@ -1,11 +1,12 @@
 const { spawn } = require("child_process");
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, protocol, safeStorage, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, protocol, safeStorage, screen, session, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const logger = require("../../src/utils/logger");
 const { version: coreVersion } = require("../../package.json");
 const { createApp } = require("./app-api");
 const { FLAG, createAutostart } = require("./autostart");
+const { dropOldClaims, eraseData } = require("./data-folder");
 const { createDesk } = require("./desk");
 const { createDialogs } = require("./dialogs");
 const { createDispatcher } = require("./ipc");
@@ -25,6 +26,9 @@ const LINKS = {
   project: "https://github.com/Artik-HP/Spark-for-ideas-Bot"
 };
 
+// Questions of the quick window that go into the talk of the main one.
+const TALK = new Set(["chat.send", "ideas.topic", "spark.ideas"]);
+
 const WEB = { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, spellcheck: false };
 
 let window = null;
@@ -37,8 +41,10 @@ let micUntil = 0;
 let quitting = false;
 // Windows has started the application at login: it waits in the tray until somebody opens it.
 let inTray = app.commandLine.hasSwitch(FLAG.slice(2));
-// Events for the window that has not drawn itself yet: a reminder may be due at the very start.
+// Events for the window that has not drawn itself yet: a reminder may be due at the very start. The others only refresh
+// what is on the screen.
 let waiting = [];
+const LASTING = new Set(["open", "reminder", "daily", "picture"]);
 
 protocol.registerSchemesAsPrivileged([{ scheme: "app", privileges: { standard: true, secure: true } }]);
 // The installer leaves its uninstaller next to the program: a portable file, a build folder and the sources have none.
@@ -57,6 +63,7 @@ if (!app.isPackaged && !app.commandLine.hasSwitch("user-data-dir")) {
 }
 
 const autostart = createAutostart({ app, installed });
+const dataDir = () => path.join(app.getPath("userData"), "data");
 
 // For checks from the sources only: a fake OpenRouter on this computer.
 function testServer() {
@@ -136,7 +143,8 @@ function createWindow() {
     width,
     height,
     minWidth: 860,
-    minHeight: 560,
+    // With a large scale the whole screen may be lower.
+    minHeight: Math.min(560, screen.getPrimaryDisplay().workAreaSize.height),
     show: false,
     title: app.getName(),
     icon: desk.ICON,
@@ -145,10 +153,10 @@ function createWindow() {
   });
 
   window.once("ready-to-show", () => window.show());
-  window.on("hide", () => window?.webContents.send("event", { kind: "hidden" }));
+  for (const name of ["hide", "minimize"]) window.on(name, () => window?.webContents.send("event", { kind: "hidden" }));
   window.on("close", (event) => {
     const { trayExplained } = windowState();
-    const stays = !quitting && core.actions["settings.get"].run({}).settings.closeToTray;
+    const stays = !quitting && core?.actions["settings.get"].run({}).settings.closeToTray;
 
     keepWindowState(stays ? { trayExplained: true } : {});
     if (!stays) return;
@@ -157,11 +165,9 @@ function createWindow() {
     window.hide();
     if (!trayExplained) desk.stayInTray();
   });
-  // Windows is shutting down: "will-quit" may not come.
-  window.on("session-end", closeCore);
   window.on("closed", () => {
     window = null;
-    // The hidden quick window would keep the application running.
+    // Nothing else ends the application: see "window-all-closed".
     if (!quitting) app.quit();
   });
   window.webContents.on("context-menu", (event, { isEditable, selectionText }) => {
@@ -188,8 +194,8 @@ function showWindow() {
 }
 
 function sendToWindow(event) {
-  if (waiting) waiting.push(event);
-  else window?.webContents.send("event", event);
+  if (!waiting) window?.webContents.send("event", event);
+  else if (LASTING.has(event.kind)) waiting.push(event);
 }
 
 function open(target) {
@@ -292,9 +298,18 @@ function systemActions() {
     // Everything on this computer, the key and the settings included. The window has asked twice.
     "app.erase": { spec: { sure: { type: "enum", values: ["удалить"], required: true } }, run: () => {
       setImmediate(() => {
-        closeCore();
-        autostart.set(false);
-        fs.rmSync(path.join(app.getPath("userData"), "data"), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        try {
+          closeCore();
+          autostart.set(false);
+        } catch (error) {
+          logger.warn("Something did not close before the data was deleted:", error);
+        }
+
+        const left = eraseData(dataDir());
+
+        if (left.length) {
+          dialog.showErrorBox(app.getName(), `Удалось стереть не всё: эти файлы держит другая программа — ${left.join(", ")}. Закрой её и удали данные ещё раз.\n\nПапка: ${dataDir()}`);
+        }
         restart();
       });
       return {};
@@ -309,7 +324,7 @@ function systemActions() {
       return {};
     } },
     "app.folder": { spec: {}, run: async () => {
-      await shell.openPath(path.join(app.getPath("userData"), "data"));
+      await shell.openPath(dataDir());
       return {};
     } }
   };
@@ -345,7 +360,8 @@ async function start() {
   });
   desk = createDesk({
     installed,
-    actions: { "reminders.add": { run: (args) => core.actions["reminders.add"].run(args) } },
+    postpone: (args) => core.actions["reminders.snooze"].run(args),
+    keepReminder: (reminder) => core.keepReminder(reminder),
     takeShot: () => shot.start().catch((error) => logger.warn("The screen was not captured:", error)),
     url: `${ORIGIN}/`,
     webPreferences: WEB,
@@ -355,8 +371,10 @@ async function start() {
     warn: (text) => logger.warn(text)
   });
 
+  // There is one copy of the application, so whatever an earlier run has left is nobody's.
+  dropOldClaims(dataDir());
   core = await createApp({
-    dataDir: path.join(app.getPath("userData"), "data"),
+    dataDir: dataDir(),
     cipher,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     baseUrl: testServer(),
@@ -365,6 +383,7 @@ async function start() {
     notify: (event) => desk.notify(event)
   });
 
+  const { asWindow } = core;
   const dispatch = createDispatcher({ ...core.actions, ...systemActions() });
 
   ipcMain.handle("api", async (event, name, args) => {
@@ -374,10 +393,10 @@ async function start() {
       return { ok: false, error: { code: "FORBIDDEN", message: "Запрос отклонён." } };
     }
 
-    const result = await dispatch(name, args);
+    const result = await asWindow(event.sender.id, () => dispatch(name, args));
 
     // What was asked or saved in the quick window appears in the main one.
-    if (desk.isQuick(event.sender) && result.ok && !name.startsWith("app.")) sendToWindow({ kind: "changed" });
+    if (desk.isQuick(event.sender) && result.ok && !name.startsWith("app.")) sendToWindow({ kind: "changed", talk: TALK.has(name) });
     return result;
   });
   desk.start();
@@ -395,7 +414,11 @@ if (!app.requestSingleInstanceLock()) {
     if (core) showWindow();
     else inTray = false;
   });
-  app.on("window-all-closed", () => app.quit());
+  // The application lives in the tray, also when no window has been opened yet. The main window quits it when the person
+  // has switched the tray off; without this listener Electron would quit after a shot of the screen.
+  app.on("window-all-closed", () => {});
+  // Windows is shutting down: "will-quit" may not come.
+  app.on("browser-window-created", (event, created) => created.on("session-end", closeCore));
   app.on("before-quit", () => { quitting = true; });
   app.on("will-quit", () => {
     desk?.stop();
@@ -405,7 +428,7 @@ if (!app.requestSingleInstanceLock()) {
     // The sentence names the reason when the core knows one; never a stack.
     dialog.showErrorBox(app.getName(), error?.code === "STORAGE_IN_USE"
       ? "Файлы приложения уже открыты другой его копией. Закрой её и запусти снова."
-      : `Не удалось запуститься (${error?.code || error?.name || "ошибка"}). Данные не изменены: они в папке ${path.join(app.getPath("userData"), "data")}.`);
+      : `Не удалось запуститься (${error?.code || error?.name || "ошибка"}). Данные не изменены: они в папке ${dataDir()}.`);
     app.exit(1);
   });
 }

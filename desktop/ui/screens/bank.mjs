@@ -1,4 +1,4 @@
-import { attempt, call, confirm, emit, on, saveIdea, shared, toast } from "../api.mjs";
+import { attempt, call, confirm, emit, lockAsks, on, saveIdea, shared, toast } from "../api.mjs";
 import { createAnswer } from "../answer.mjs";
 import { button, choices, field, h, replace } from "../dom.mjs";
 
@@ -6,10 +6,9 @@ const STATUS = { new: "новая", exploring: "в работе", done: "гот�
 const FILTERS = [["", "все"], ["new", "новые"], ["exploring", "в работе"], ["done", "готово"], ["parked", "отложены"]];
 const PARTS = [["plan", "План"], ["spec", "ТЗ"], ["mvp", "MVP"], ["project", "Всё сразу"]];
 
-const splitTags = (text) => text.split(/[,\s]+/).map((tag) => tag.replace(/^#+/, "")).filter(Boolean).slice(0, 5);
-
 export function createBankScreen() {
   const { limits } = shared.state;
+  const splitTags = (text) => text.split(/[,\n]+/).map((tag) => tag.trim().replace(/^#+/, "").slice(0, limits.ideas.tagChars).trim()).filter(Boolean).slice(0, limits.ideas.tags);
   const answer = createAnswer();
   const rows = h("ul", { class: "bank-list" });
   const summary = h("p", { class: "hint" });
@@ -22,6 +21,8 @@ export function createBankScreen() {
   let status = "";
   let ideas = [];
   let selected = null;
+  // The form is open: nothing that happens elsewhere may take away what is being typed.
+  let editing = false;
 
   const filter = choices("Статус", FILTERS.map(([value, label]) => ({ value, label })), (value) => {
     status = value;
@@ -44,10 +45,17 @@ export function createBankScreen() {
     ideas = result.ideas;
     drawList({ ...result, total: status ? result.counts[status] : result.total });
     if (selected && !ideas.some(({ id }) => id === selected) && !search.value && !status) selected = null;
-    if (!selected) drawNothing(result.total);
+    if (!selected && !editing) drawNothing(result.total);
+  }
+
+  // The list together with the open card: the chat, the quick window or an answer may have changed both.
+  async function refresh() {
+    await load();
+    if (selected && !editing && ideas.some(({ id }) => id === selected)) await openIdea(selected, { keepAnswer: true });
   }
 
   function drawNothing(total) {
+    editing = false;
     answer.clear();
     replace(detail, h("div", { class: "empty" }, h("p", {}, total ? "Выбери идею слева." : "Банк пуст. Понравившуюся идею из ответа можно сохранить одной кнопкой, а свою — записать сразу."), button("Записать свою идею", () => drawForm(null), { kind: total ? "ghost" : "primary" })));
   }
@@ -59,6 +67,7 @@ export function createBankScreen() {
     const step = h("input", { type: "text", maxlength: limits.ideas.nextChars, value: idea?.next_step || "" });
     const tags = h("input", { type: "text", maxlength: 140, value: (idea?.tags || []).join(", ") });
 
+    editing = true;
     answer.clear();
     replace(detail, h("form", { class: "stack", onsubmit: (event) => {
       event.preventDefault();
@@ -66,8 +75,11 @@ export function createBankScreen() {
         if (idea) {
           await call("bank.update", { id: idea.id, title: title.value, pitch: pitch.value, next_step: step.value, tags: splitTags(tags.value) });
           toast("Сохранил. Прежний текст остался в истории.");
+          editing = false;
+          await load();
           await openIdea(idea.id);
         } else if (await saveIdea({ title: title.value, pitch: pitch.value, first_step: step.value, tags: splitTags(tags.value) })) {
+          editing = false;
           selected = null;
           await load();
         }
@@ -82,17 +94,18 @@ export function createBankScreen() {
   async function openIdea(id, { keepAnswer = false } = {}) {
     const { idea, versions, reminder } = await call("bank.get", { id });
 
+    // A refresh that started before the form was opened comes too late.
+    if (keepAnswer && editing) return;
     selected = idea.id;
+    editing = false;
     if (!keepAnswer) answer.clear();
 
     const others = (await call("bank.list", {})).ideas.filter((entry) => entry.id !== idea.id);
     const second = h("select", { "aria-label": "Вторая идея" }, others.map((entry) => h("option", { value: entry.id }, entry.title)));
-    // The model may save the improved idea itself, so the card is read again after its answer.
+    // The model may save an idea itself, so the bank is read again after its answer.
     const work = async (args) => {
       await answer.run("bank.work", { id: idea.id, ...args });
-      await attempt(async () => {
-        if (selected === idea.id) await openIdea(idea.id, { keepAnswer: true });
-      });
+      await attempt(refresh);
     };
 
     replace(detail,
@@ -128,6 +141,7 @@ export function createBankScreen() {
         await load();
         toast("Идея удалена.");
       }), { kind: "ghost danger-text" })));
+    lockAsks(detail);
     drawListSelection();
   }
 
@@ -142,8 +156,8 @@ export function createBankScreen() {
     h("header", { class: "page-head" }, h("h1", {}, "Банк идей"), h("span", { class: "spacer" }), button("Записать свою идею", () => drawForm(null), { kind: "ghost" })),
     h("div", { class: "bank" }, h("section", { class: "bank-side" }, search, filter, summary, rows), detail));
 
-  on("bank", () => attempt(load));
-  on("busy", (busy) => node.querySelectorAll(".asks").forEach((entry) => { entry.disabled = busy; }));
+  on("bank", () => attempt(refresh));
+  on("busy", () => lockAsks(node));
 
   return {
     node,
@@ -153,8 +167,12 @@ export function createBankScreen() {
         status = "";
         filter.set("");
       }
-      await load();
-      if (id) await openIdea(id);
+      if (id) {
+        await load();
+        await openIdea(id);
+      } else {
+        await refresh();
+      }
     }
   };
 }

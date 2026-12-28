@@ -1,7 +1,7 @@
 const axios = require("axios");
 const CONFIG = require("../config");
 const { createUsageMeter, usageHooks } = require("./usage");
-const { checkContext, contextUserId, isOwner } = require("../session");
+const { checkContext, client, contextUserId, isOwner } = require("../session");
 const { byteLength, toBase64 } = require("../platform/bytes");
 const { randomInt } = require("../platform/crypto");
 const logger = require("../utils/logger");
@@ -44,7 +44,7 @@ function buildHeaders() {
     Authorization: `Bearer ${CONFIG.OPENROUTER_API_KEY}`,
     "Content-Type": "application/json",
     "HTTP-Referer": CONFIG.APP_URL,
-    "X-Title": "AI Telegram Bot"
+    "X-Title": client().title
   };
 }
 

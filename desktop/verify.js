@@ -33,9 +33,10 @@ async function openProgram(options) {
   return { window, autostart: desk.autostart };
 }
 
-async function closeProgram(window) {
+// `restarted`: the program has started itself anew, and nobody knows its exit code.
+async function closeProgram(window, { restarted = false } = {}) {
   assert.deepEqual(window.problems, [], "в консоли окна нет ошибок");
-  assert.equal(await window.quit(), 0);
+  assert.equal(await window.quit(), restarted ? null : 0);
 }
 
 function checkFiles() {
@@ -92,7 +93,7 @@ async function checkPortable() {
 
     const second = await folderOf(profile);
 
-    await closeProgram(last);
+    await closeProgram(last, { restarted: true });
     await until(() => !fs.existsSync(folder) && !fs.existsSync(second), "временные папки удалены", 30000);
     say("portable: после удаления данных открылся пустым, временных папок не осталось");
   } finally {
@@ -110,6 +111,13 @@ async function readSystem() {
     @{ version = "$($installed.DisplayVersion)"; uninstall = "$($installed.UninstallString)"; run = "$($start.'${appId}')"; link = Test-Path -LiteralPath $link; copy = Test-Path (Join-Path $env:LOCALAPPDATA '${packageName}-updater') } | ConvertTo-Json -Compress`));
 }
 
+// Things that belong to a person, and on somebody's computer they are real: an application may keep its ideas in this
+// folder. So only an empty computer of a build service checks that the uninstaller leaves the ideas and takes away the
+// entry for the clicks on notifications.
+const EMPTY_COMPUTER = Boolean(process.env.CI);
+const IDEAS = path.join(process.env.APPDATA || "", productName, "data", "check.txt");
+const CLICKS = "HKCU:\\Software\\Classes\\CLSID\\{8E079982-27F2-42B3-862F-8CB8F8FDBD56}";
+
 async function checkInstaller() {
   const before = await readSystem();
 
@@ -123,7 +131,6 @@ async function checkInstaller() {
   const place = path.join(folder, "Анна К", "SparkIdeas");
   const exe = path.join(place, "SparkIdeas.exe");
   const profile = newProfile();
-  let kept = false;
   // "/D" takes the rest of the line as it is, without quotes.
   const install = () => run(FILES.setup, ["/S", "--no-desktop-shortcut", `/D=${place}`], { windowsVerbatimArguments: true });
 
@@ -170,6 +177,12 @@ async function checkInstaller() {
     await closeProgram(again.window);
     await window.or.stop();
     say("обновление поверх: идеи и автозапуск на месте");
+
+    if (EMPTY_COMPUTER) {
+      fs.mkdirSync(path.dirname(IDEAS), { recursive: true });
+      fs.writeFileSync(IDEAS, "идея");
+      await powershell(`New-Item -Force '${CLICKS}' | Out-Null`);
+    }
   } finally {
     const { uninstall } = await readSystem();
 
@@ -185,12 +198,14 @@ async function checkInstaller() {
       }, "записи Windows о программе удалены");
     }
 
-    kept = fs.existsSync(path.join(profile, "data"));
     for (const dir of [folder, profile]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 
-  assert.ok(kept, "идеи остались");
-  say("удаление: программы, ярлыка и автозапуска нет, идеи остались");
+  if (EMPTY_COMPUTER) {
+    assert.ok(fs.existsSync(IDEAS), "идеи остались");
+    assert.equal(await powershell(`Test-Path '${CLICKS}'`), "False", "записи о нажатиях на уведомления нет");
+  }
+  say(`удаление: программы, ярлыка и автозапуска нет${EMPTY_COMPUTER ? ", идеи остались" : ""}`);
   return true;
 }
 

@@ -19,7 +19,7 @@ const { titleChars, pitchChars, nextChars, tags, tagChars } = bank.IDEA_LIMITS;
 const IDEA = {
   id: { type: "string", max: 24 },
   title: { type: "string", max: titleChars, required: true },
-  pitch: { type: "string", max: pitchChars, required: true },
+  pitch: { type: "string", lines: true, max: pitchChars, required: true },
   tags: { type: "list", maxItems: tags, item: { type: "string", max: tagChars }, default: [] },
   next_step: { type: "string", min: 0, max: nextChars, default: "" },
   status: { type: "enum", values: bank.IDEA_STATUSES, default: "new" },
@@ -32,6 +32,8 @@ const isObject = (value) => Boolean(value) && typeof value === "object" && !Arra
 
 // { [chatId]: [entry, …] } → [entry, …]: here all chats of the person become one bank.
 const allChats = (group) => (isObject(group) ? Object.values(group).filter(Array.isArray).flat() : []);
+
+const savedDay = (idea) => (DAY.test(idea?.saved || "") ? idea.saved : "");
 
 function dayOf(saved, now) {
   const at = DAY.test(saved || "") ? Date.parse(`${saved}T12:00:00Z`) : NaN;
@@ -86,8 +88,9 @@ function mergeExport(data, { chatId, userId, name = "" }, file, now) {
   // The code of an idea in the file → its code here: reminders are tied by it.
   const codes = new Map();
 
-  // The oldest first, so that the order of the list survives.
-  for (const raw of [...file.ideas].reverse()) {
+  // The newest first, of all chats together: the bank lists them in this order, and when there is little room, the
+  // latest ideas are the ones that stay.
+  for (const raw of [...file.ideas].sort((a, b) => savedDay(b).localeCompare(savedDay(a)))) {
     const parsed = parseArgs(raw, IDEA);
 
     if (!parsed.ok || looksCredential([parsed.value.title, parsed.value.pitch, parsed.value.next_step, ...parsed.value.tags].join(" "))) {

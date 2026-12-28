@@ -4,8 +4,9 @@ const { parseArgs } = require("../../src/companion/args");
 // Settings of the application, without secrets: settings.json in the data folder. The key lives in key-store.js.
 
 const MODEL_ID = /^[~A-Za-z0-9._-]{1,60}\/[A-Za-z0-9._:-]{1,100}$/;
-// "Ctrl+Alt+I"; at least one of Ctrl, Alt and Win, otherwise an ordinary key would stop typing everywhere.
-const HOTKEY = /^(?=.*\b(?:Ctrl|Alt|Super)\+)(?:(?:Ctrl|Alt|Shift|Super)\+){1,4}(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Space)$/;
+// "Ctrl+Alt+I": two of Ctrl, Alt, Shift and Win, otherwise Ctrl+C would open the window instead of copying in every
+// program. One is enough for F1–F12, but Alt+F4 belongs to Windows. The same rule: readCombination in the settings screen.
+const HOTKEY = /^(?!Alt\+F4$)(?=.*\b(?:Ctrl|Alt|Super)\+)(?:(?:(?:Ctrl|Alt|Shift|Super)\+){2,4}(?:[A-Z0-9]|Space)|(?:(?:Ctrl|Alt|Shift|Super)\+){1,4}F(?:[1-9]|1[0-2]))$/;
 const THEMES = ["system", "light", "dark"];
 
 const DEFAULTS = Object.freeze({
@@ -13,6 +14,8 @@ const DEFAULTS = Object.freeze({
   // Empty: the same model as in the chat.
   imageModel: "",
   labModel: "",
+  // Empty: the core chooses, with several spare ones.
+  sttModel: "",
   fallbackModels: [],
   favorites: [],
   dailyTokens: 0,
@@ -28,10 +31,13 @@ const model = {
   parse: (raw) => (typeof raw === "string" && MODEL_ID.test(raw) ? { ok: true, value: raw } : { ok: false, error: "model must look like author/model" })
 };
 
+const modelOrEmpty = { type: "custom", parse: (raw) => (raw === "" ? { ok: true, value: "" } : model.parse(raw)) };
+
 const SPEC = {
   model,
-  imageModel: { type: "custom", parse: (raw) => (raw === "" ? { ok: true, value: "" } : model.parse(raw)) },
-  labModel: { type: "custom", parse: (raw) => (raw === "" ? { ok: true, value: "" } : model.parse(raw)) },
+  imageModel: modelOrEmpty,
+  labModel: modelOrEmpty,
+  sttModel: modelOrEmpty,
   fallbackModels: { type: "list", maxItems: 3, item: model },
   favorites: { type: "list", maxItems: 50, item: model },
   dailyTokens: { type: "int", min: 0, max: 1e9 },
@@ -64,8 +70,11 @@ function createSettings(filename) {
   let current = DEFAULTS;
 
   if (files.exists(filename)) {
+    // A file that another program holds is not a damaged one: the application does not start, and the limits stay.
+    const text = files.readText(filename);
+
     try {
-      current = clean(JSON.parse(files.readText(filename)));
+      current = clean(JSON.parse(text));
     } catch {
       // Not JSON: put aside, never overwritten.
       files.rename(filename, `${filename}.corrupt-${Date.now()}`);
@@ -95,6 +104,9 @@ function toConfig(settings, { memoryFile, key, timeZone, baseUrl }) {
     OPENROUTER_MODEL: settings.model,
     OPENROUTER_VISION_MODEL: settings.imageModel || settings.model,
     AI_LAB_MODEL: settings.labModel,
+    OPENROUTER_STT_MODEL: settings.sttModel,
+    // Above the longest message of the window (8000) and an answer with many ideas: the talk keeps them whole.
+    MAX_MESSAGE_CONTENT_CHARS: 12000,
     // The bot protects its owner from other people; here the person pays and has limits of their own.
     AI_LAB_DAILY_REQUESTS: 200,
     OPENROUTER_FALLBACK_MODELS: settings.fallbackModels.join(","),

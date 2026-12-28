@@ -4,18 +4,30 @@ import { button, choices, field, h, replace } from "../dom.mjs";
 // Frames (time, budget, platform, format, skills) and the taste learned from votes.
 export function createProfileScreen() {
   const body = h("div", { class: "stack" });
+  const NOTHING = { time: "", budget: "", platform: "", format: "" };
+  // What is on the screen. It goes whole every time, so a click right after typing loses neither.
+  const wish = { ...NOTHING, skills: "" };
+  const skills = h("input", { type: "text", maxlength: 200, placeholder: "Например: Python, рисую, есть 3D-принтер", onchange: () => save({}) });
+
+  const save = (change) => attempt(async () => {
+    Object.assign(wish, change, { skills: skills.value });
+    const saved = await call("profile.frame", { ...wish });
+
+    toast("Рамки сохранены: под них подбираются искры и идеи.");
+    return saved;
+  });
 
   function draw({ frame, taste, options, presets }) {
-    const wish = { time: "", budget: "", platform: "", format: "", skills: "", ...frame };
-    const save = (next) => attempt(async () => {
-      draw(await call("profile.frame", next));
-      toast("Рамки сохранены: под них подбираются искры и идеи.");
-    });
-    const skills = h("input", { type: "text", maxlength: 200, value: wish.skills, placeholder: "Например: Python, рисую, есть 3D-принтер", onchange: () => save({ ...wish, skills: skills.value }) });
+    Object.assign(wish, NOTHING, { skills: "" }, frame);
+    skills.value = wish.skills;
 
     replace(body,
-      h("div", { class: "row" }, h("span", { class: "hint" }, "Готовые наборы"), presets.map(({ label, frame: preset }) => button(label, () => save({ time: "", budget: "", platform: "", format: "", skills: wish.skills, ...preset }), { kind: "small ghost" }))),
-      options.map(({ name, label, values }) => field(label[0].toUpperCase() + label.slice(1), choices(label, [{ value: "", label: "не важно" }, ...values], (value) => save({ ...wish, [name]: value }), { value: wish[name] }))),
+      h("div", { class: "row" }, h("span", { class: "hint" }, "Готовые наборы"), presets.map(({ label, frame: preset }) => button(label, async () => {
+        const saved = await save({ ...NOTHING, ...preset });
+
+        if (saved) draw(saved);
+      }, { kind: "small ghost" }))),
+      options.map(({ name, label, values }) => field(label[0].toUpperCase() + label.slice(1), choices(label, [{ value: "", label: "не важно" }, ...values], (value) => save({ [name]: value }), { value: wish[name] }))),
       field("Навыки и вещи под рукой", skills),
       h("section", { class: "stack taste" },
         h("h2", {}, "Вкус"),

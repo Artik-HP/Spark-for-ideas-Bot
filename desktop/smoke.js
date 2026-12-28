@@ -2,8 +2,9 @@
 // is a fake on this computer. `node smoke.js <folder>` also leaves a picture of every screen there.
 const assert = require("node:assert/strict");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
-const { launch, pagesOf, relaunched, startWindow, until } = require("./driver");
+const { launch, newProfile, pagesOf, relaunched, startWindow, until } = require("./driver");
 const { TEST_OPENROUTER_KEY, reply } = require("../tests/helpers/fakeOpenRouter");
 
 const shots = process.argv[2] ? path.resolve(process.argv[2]) : "";
@@ -21,8 +22,20 @@ const PLAN = { input: "Номер квартиры", processing: "Поиск п�
 const TOOL = { kind: "html", code: "<!DOCTYPE html>\n<html lang=\"ru\"><body><h1>Журнал посылок</h1></body></html>", instructions: "Открой файл в браузере и введи номер квартиры.", examples: [{ input: "12", output: "Анна, 3 мая" }, { input: "99", output: "посылок нет" }], validation: "Пустой номер не принимается." };
 const showIdeas = () => ({ status: 200, body: { choices: [{ message: { role: "assistant", content: "", tool_calls: [{ id: "call_1", type: "function", function: { name: "ideas_present", arguments: JSON.stringify({ intro: "Вот что вышло из этой искры.", ideas: IDEAS }) } }] } }], usage: { total_tokens: 900, cost: 0.0021 } } });
 
+// What a shutdown of Windows leaves in the data folder: a note of who writes there, whose number belongs to another
+// living program by now (here to this check).
+function leaveClaim(profile) {
+  const claim = path.join(profile, "data", "chat.json.writer-lock");
+
+  fs.mkdirSync(claim, { recursive: true });
+  fs.writeFileSync(path.join(claim, `owner-${process.pid}-old.json`), JSON.stringify({ version: 1, pid: process.pid, host: os.hostname(), token: "old" }));
+  return profile;
+}
+
 async function main() {
-  let window = await startWindow();
+  let window = await startWindow({ profile: leaveClaim(newProfile()) });
+  // A process without a window, which nobody else would end after a failure.
+  let hidden = null;
   const { or, profile } = window;
   const shot = async (name) => (shots ? window.screenshot(path.join(shots, `${name}.png`)) : null);
 
@@ -52,6 +65,16 @@ async function main() {
     await window.run("[...document.querySelectorAll('.model-list li')].find((row) => row.innerText.includes('Strong')).querySelector('.button.small:last-child').click()");
     await window.until("document.querySelector('#status').innerText.includes('Strong')", "модель выбрана");
     await shot("settings");
+    // While the other list is on its way, the rows of the chat are not offered for speech.
+    let arrived;
+    or.speechModels = () => new Promise((resolve) => { arrived = () => resolve({ status: 200, body: { data: [{ id: "test/ear", name: "Test: Ear" }] } }); });
+    await window.press("речь", "#screen-settings");
+    assert.equal(await window.run("return document.querySelectorAll('.model-list li').length"), 0);
+    await until(() => arrived, "запрос списка для речи");
+    arrived();
+    await window.until("document.querySelector('.model-list').innerText.includes('Test: Ear')", "модели речи");
+    await window.press("чат и идеи", "#screen-settings");
+    await window.until("document.querySelectorAll('.model-list li').length === 3", "снова модели чата");
     say("настройки: ключ проверен и зашифрован, модель выбрана");
 
     await window.press("Искра", "#tabs");
@@ -63,12 +86,29 @@ async function main() {
     assert.equal(or.chatRequests()[0].body.model, "test/strong");
     await window.run("document.querySelector('.answer').scrollIntoView()");
     await shot("spark");
+    // The question is answered after its spark has left the screen, and the model has failed: the reason is told.
+    or.chat = () => ({ status: 402, body: { error: { message: "no credits" } }, delayMs: 400 });
+    await window.press("Одну, но глубоко");
+    await window.press("Случайная искра");
+    await window.until("document.querySelector('.toasts .problem')", "причина сбоя видна");
+    assert.ok(!(await window.text(".toasts")).includes("в чате"), "наброска в чате нет, туда не посылают");
+    or.chat = showIdeas;
+    await window.press("Придумать идеи");
+    await window.until("document.querySelector('.idea-rows') && seen(document.querySelector('.idea-rows'))", "идеи снова");
     await window.press("Сохранить", ".idea-rows");
     await window.until("document.querySelector('.idea-rows').innerText.includes('Сохранено')", "идея в банке");
     say("искра: идеи пришли карточками, одна сохранена");
 
     or.chat = () => reply("**Сильная сторона:** её хочется показать.\n\n- Начни с трёх банок\n- Спроси соседей\n\n<img src=x onerror=alert(1)>");
     await window.press("Банк идей", "#tabs");
+    // A draft of an own idea survives a look at another screen.
+    await window.press("Записать свою идею");
+    await window.type(".bank-detail textarea", "Черновик, который жалко потерять");
+    await window.press("Чат", "#tabs");
+    await window.press("Банк идей", "#tabs");
+    await window.press("Напоминания", "#tabs");
+    await window.press("Банк идей", "#tabs");
+    assert.equal(await window.run("return document.querySelector('.bank-detail textarea').value"), "Черновик, который жалко потерять");
     await window.press("Библиотека запахов", ".bank-list");
     await window.press("Улучшить", ".bank-detail");
     await window.until("document.querySelector('.bank-detail .prose')", "ответ в банке");
@@ -156,8 +196,11 @@ async function main() {
     say("лаборатория: программа, план, файл, сравнение и урок");
 
     await window.press("Рамки и вкус", "#tabs");
-    await window.press("Windows", "#screen-profile");
+    // Typed and clicked at once: neither may be lost.
+    await window.run("const field = document.querySelector('#screen-profile input'); field.focus(); field.value = 'Python, рисую'; field.dispatchEvent(new Event('change', { bubbles: true })); [...document.querySelectorAll('#screen-profile .chip')].find((node) => node.innerText.startsWith('Windows')).click();");
     await window.until("document.querySelector('.toasts').innerText.includes('Рамки сохранены')", "рамки");
+    const { frame } = await window.run("return (await window.spark.call('profile.get')).value");
+    assert.deepEqual([frame.skills, frame.platform], ["Python, рисую", "windows"]);
     await shot("profile");
     await window.press("Искра", "#tabs");
     await window.press("Челлендж дня");
@@ -192,6 +235,18 @@ async function main() {
     await quick.press("Придумать идеи");
     await quick.until("document.querySelector('.idea-rows')", "ответ в быстром окне");
     if (shots) await quick.screenshot(path.join(shots, "quick-answer.png"));
+    // Enter runs a command here too, and the main window learns about the new character.
+    const asked = or.chatRequests().length;
+    await quick.type("textarea", "/style классика");
+    await quick.run("document.querySelector('textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+    await window.until("document.querySelector('#screen-chat select').selectedOptions[0].text.toLowerCase().includes('классик')", "характер в главном окне");
+    assert.equal(or.chatRequests().length, asked, "команда не стала темой для модели");
+    await quick.type("textarea", "/style идеи");
+    await quick.press("Спросить");
+    await window.until("document.querySelector('#screen-chat select').selectedOptions[0].text.toLowerCase().includes('иде')", "характер вернулся");
+    await quick.type("textarea", "двор летом");
+    await quick.press("Придумать идеи");
+    await quick.until("document.querySelector('.idea-rows')", "идеи в быстром окне");
     or.chat = () => reply("Развил: теперь это клуб запахов.");
     await quick.press("/evolve");
     await window.until("document.querySelector('#screen-chat').innerText.includes('клуб запахов')", "команда из быстрого окна дошла до чата");
@@ -231,6 +286,14 @@ async function main() {
     await window.until("document.querySelector('#status').innerText.includes('Strong')", "модель после перезапуска");
     await window.press("Банк идей", "#tabs");
     await window.press("Библиотека запахов", ".bank-list");
+    // A sketch instead of an answer is not in the talk on the disk, yet it does not vanish from the chat.
+    or.chat = () => ({ status: 402, body: { error: { message: "no credits" } } });
+    await window.press("Чат", "#tabs");
+    await window.type(".composer textarea", "/idea кофейня на колёсах");
+    await window.press("Отправить");
+    await window.until("document.querySelector('#screen-chat').innerText.includes('набросок без AI')", "набросок в чате");
+    for (const name of ["Искра", "Чат", "Искра", "Чат"]) await window.press(name, "#tabs");
+    assert.match(await window.text("#screen-chat .message"), /кофейня на колёсах[^]*набросок без AI/);
     assert.deepEqual(window.problems, []);
     say("перезапуск: ключ, модель и банк на месте");
 
@@ -241,7 +304,7 @@ async function main() {
     assert.equal(await Promise.race([window.exited, window.wait(5000).then(() => "работает")]), 0, "крестик без трея завершает программу");
     say("крестик: без трея приложение закрывается целиком");
 
-    const running = launch({ profile, args: ["--autostart", `--openrouter-url=${or.baseUrl}`] });
+    const running = hidden = launch({ profile, args: ["--autostart", `--openrouter-url=${or.baseUrl}`] });
 
     await pagesOf(profile);
     await window.wait(1500);
@@ -250,6 +313,7 @@ async function main() {
     assert.deepEqual(await pagesOf(profile), [], "повторный автозапуск ничего не открывает");
     await launch({ profile, second: true }).exited;
     window = await startWindow({ profile, or, running });
+    hidden = null;
     await window.until("document.querySelector('.slot')", "окно открылось из трея");
     assert.deepEqual(window.problems, []);
     say("автозапуск: приложение ждёт в трее, второй запуск открывает окно");
@@ -265,8 +329,15 @@ async function main() {
     await shot("failure").catch(() => {});
     throw error;
   } finally {
-    await window.quit();
-    await window.clean();
+    // Whatever goes wrong here must not hide the first error.
+    const tidy = (work) => work().catch((error) => process.stderr.write(`Уборка: ${error.message}\n`));
+
+    if (hidden) {
+      hidden.child.kill();
+      await tidy(() => hidden.exited);
+    }
+    await tidy(window.quit);
+    await tidy(window.clean);
   }
 }
 

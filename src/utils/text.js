@@ -88,6 +88,13 @@ function sanitizeInline(value, maxLength = 32) {
   return Array.from(flat).slice(0, maxLength).join("");
 }
 
+// The same for a text of several lines: every line is cleaned, the breaks stay.
+function sanitizeLines(value, maxLength) {
+  const text = String(value ?? "").split(/\r\n?|\n/).map((line) => sanitizeInline(line, Infinity)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+
+  return Array.from(text).slice(0, maxLength).join("");
+}
+
 // The form two short texts are compared in, so that "Любит кофе." and "любит  кофе" or "Ёлка-палка" and "елка палка"
 // count as the same: lower case, "ё" as "е", any run of non-letters and non-digits as one space. A text of
 // punctuation alone keeps itself, so that "!!" and "??" stay different.
@@ -130,6 +137,7 @@ function trimLineEnds(text) {
 module.exports = {
   TELEGRAM_MESSAGE_LIMIT,
   sanitizeInline,
+  sanitizeLines,
   splitMessage,
   cutSafely,
   comparableText,

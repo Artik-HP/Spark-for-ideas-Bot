@@ -101,7 +101,7 @@ function readList(env, name) {
     .filter(Boolean);
 }
 
-const MODEL_SLUG = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._:-]+$/;
+const MODEL_SLUG = /^~?[A-Za-z0-9._-]+\/[A-Za-z0-9._:-]+$/;
 
 function readModelList(env, name, warn) {
   const models = [];

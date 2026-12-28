@@ -61,8 +61,11 @@ class CompanionStore {
       return null;
     }
 
+    // A file that another program holds is not a damaged one: the error goes up, and nothing is moved or overwritten.
+    const text = files.readText(filename);
+
     try {
-      return validate(JSON.parse(files.readText(filename)));
+      return validate(JSON.parse(text));
     } catch (error) {
       logger.error(`Companion store load error from ${label}:`, error);
       quarantine(filename);

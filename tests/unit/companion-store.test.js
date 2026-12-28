@@ -124,3 +124,25 @@ test("лимит размера: запись, не влезающая в фай
   assert.deepEqual(Object.keys(world.store.view((data) => data.facts)), ["a"]);
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(world.file, "utf8")).facts), ["a"]);
 });
+
+test("файл, который держит другая программа, не считается повреждённым: ошибка наружу, на диске всё как было", () => {
+  const world = createWorld();
+  const readFileSync = fs.readFileSync;
+
+  put(world.store, "a", [{ text: "первое", at: 1 }]);
+  put(world.store, "b", [{ text: "второе", at: 2 }]);
+  const before = fs.readdirSync(world.dir).sort();
+
+  fs.readFileSync = (file, ...rest) => {
+    if (String(file) === world.file) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    return readFileSync(file, ...rest);
+  };
+  try {
+    assert.throws(() => new CompanionStore(world.file).open(), (error) => error.code === "EBUSY");
+  } finally {
+    fs.readFileSync = readFileSync;
+  }
+
+  assert.deepEqual(fs.readdirSync(world.dir).sort(), before, "ничего не отложено и не подменено копией");
+  assert.deepEqual(Object.keys(new CompanionStore(world.file).view((data) => data.facts)), ["a", "b"]);
+});

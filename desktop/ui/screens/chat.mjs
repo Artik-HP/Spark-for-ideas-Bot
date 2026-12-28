@@ -1,9 +1,9 @@
-import { ask, attempt, call, confirm, emit, on, refreshState, shared, toast } from "../api.mjs";
+import { ask, attempt, BUSY, call, confirm, emit, on, refreshState, shared, toast } from "../api.mjs";
 import { answerBody, answerTools, problemBody, runCommand, waiting } from "../answer.mjs";
 import { button, h, iconButton, replace } from "../dom.mjs";
 import { createMic, insertText } from "../mic.mjs";
 import { readPicture } from "../picture.mjs";
-import { renderText } from "../text.mjs";
+import { decodeText, renderText } from "../text.mjs";
 
 const TEXT_FILE = /\.(?:txt|md|markdown|csv|tsv|json|log|js|ts|py|html|css|xml|ya?ml|ini|srt)$/i;
 const STARTERS = ["Придумай, чем удивить друзей в субботу", "Сравни мои идеи и скажи, с какой начать", "Напомни завтра в 10 проверить идею"];
@@ -56,20 +56,26 @@ export function createChatScreen() {
       }, { kind: "ghost" })))));
   }
 
-  async function reload() {
+  // A question without an answer or with a sketch is only here: the talk on the disk does not know it.
+  const unanswered = () => [...list.querySelectorAll(".message.assistant")].filter((entry) => entry.matches(".unsaved") || entry.querySelector(".notice.problem"))
+    .flatMap((entry) => [entry.previousElementSibling, entry]);
+
+  async function reload({ forget = false } = {}) {
     const messages = await call("chat.history");
 
     // A question went out meanwhile: its answer must find its place in the list.
     if (running) return;
 
-    if (!messages.length) {
+    const kept = forget ? [] : unanswered();
+
+    if (!messages.length && !kept.length) {
       drawEmpty();
       return;
     }
 
     replace(list, messages.map(({ role, text, request }) => (role === "user"
       ? bubble(request ? "user request" : "user", h("p", {}, text))
-      : bubble("assistant", h("div", { class: "prose" }, renderText(text, { onCommand: runCommand })), answerTools(text)))));
+      : bubble("assistant", h("div", { class: "prose" }, renderText(text, { onCommand: runCommand })), answerTools(text)))), kept);
     toEnd();
   }
 
@@ -95,7 +101,7 @@ export function createChatScreen() {
     }
 
     const room = input.maxLength - input.value.length - file.name.length - 40;
-    const content = (await file.slice(0, input.maxLength * 4).text()).trim();
+    const content = decodeText(new Uint8Array(await file.slice(0, input.maxLength * 4).arrayBuffer())).trim();
 
     if (!content || room < 100) {
       toast(content ? "Файл не поместится: сначала отправь написанное." : "В этом файле нет текста.", { problem: true });
@@ -119,14 +125,18 @@ export function createChatScreen() {
 
     if (choice !== "yes") return;
     await call("chat.reset");
-    await reload();
+    await reload({ forget: true });
     toast("Разговор забыт.");
   }
 
-  async function send(text = input.value.trim(), image = picture) {
-    if ((!text && !image) || running) return;
-    if (shared.busy) {
-      toast("Сначала дождись ответа на прошлый вопрос или отмени его.", { problem: true });
+  // Without arguments it sends what is in the field; a command or a repeated question leaves the draft alone.
+  async function send(...given) {
+    const own = !given.length;
+    const [text, image] = own ? [input.value.trim(), picture] : given;
+
+    if (!text && !image) return;
+    if (shared.busy || running) {
+      toast(BUSY, { problem: true });
       return;
     }
 
@@ -135,11 +145,15 @@ export function createChatScreen() {
 
     if (list.querySelector(".empty")) replace(list);
     list.append(bubble("user", image?.canvas, text ? h("p", {}, text) : null), place);
-    input.value = "";
-    attach(null);
+    if (own) {
+      input.value = "";
+      attach(null);
+    }
     running = true;
     live = true;
     toEnd();
+
+    let resetAsked = false;
 
     try {
       const result = image ? await ask("chat.picture", { image: image.data, ...(text ? { text } : {}) }) : await ask("chat.send", { text });
@@ -148,12 +162,13 @@ export function createChatScreen() {
         place.previousElementSibling.remove();
         place.remove();
         if (!list.childElementCount) drawEmpty();
-        if (result.open === "reset") await attempt(reset);
-        else emit("open", { screen: result.open, id: result.id, query: result.query });
+        if (result.open === "reset") resetAsked = true;
+        else emit("open", { screen: result.open, id: result.id, query: result.query, code: result.code });
         return;
       }
 
       replace(place, answerBody(result));
+      place.classList.toggle("unsaved", Boolean(result.local));
       if (result.persona) persona.value = result.persona;
       // The model may have saved or changed an idea by itself.
       emit("bank");
@@ -175,6 +190,8 @@ export function createChatScreen() {
       wait.stop();
       running = false;
       toEnd();
+      // Only now: a talk with a question on its way is not redrawn.
+      if (resetAsked) await attempt(reset);
     }
   }
 

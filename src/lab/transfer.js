@@ -11,6 +11,7 @@ const PER_COLLECTION = 30;
 const ID = /^[a-f0-9]{24}$/;
 const RUN_STATES = ["planned", "completed", "partial", "error", "cancelled", "unknown"];
 
+const isId = (value) => typeof value === "string" && ID.test(value);
 const bad = () => { throw new Error("LAB_INVALID_DATA"); };
 const object = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : bad());
 const oneOf = (value, values) => (values.includes(value) ? value : bad());
@@ -30,7 +31,7 @@ function track(raw) {
   lessons(raw.language, raw.level);
   return { language: raw.language, level: raw.level, goal: schema.text(raw.goal, 300), current: oneOf(raw.current, [0, 1, 2]),
     hints: steps(raw.hints), solved: steps(raw.solved), shown: steps(raw.shown),
-    attempts: many(raw.attempts, 100, (attempt) => ({ id: ID.test(attempt.id) ? attempt.id : bad(), eventId: schema.text(attempt.eventId, 200),
+    attempts: many(raw.attempts, 100, (attempt) => ({ id: isId(attempt.id) ? attempt.id : bad(), eventId: schema.text(attempt.eventId, 200),
       lessonId: schema.text(attempt.lessonId, 100), answer: schema.text(attempt.answer, 8000), status: oneOf(attempt.status, ["correct", "needs_work", "uncertain"]),
       explanation: schema.text(attempt.explanation), recommendations: schema.text(attempt.recommendations), method: oneOf(attempt.method, ["rules", "ai_review"]) })) };
 }
@@ -80,7 +81,7 @@ function mergeLab(scope, lab) {
       try {
         const { id } = object(raw);
 
-        item = { id: ID.test(id) ? id : bad(), ...checks[name](raw, id) };
+        item = { id: isId(id) ? id : bad(), ...checks[name](raw, id) };
       } catch {
         report.skipped += 1;
         continue;
@@ -100,4 +101,4 @@ function mergeLab(scope, lab) {
   return report;
 }
 
-module.exports = { COLLECTIONS, artifactName, mergeLab };
+module.exports = { COLLECTIONS, PER_COLLECTION, artifactName, mergeLab };

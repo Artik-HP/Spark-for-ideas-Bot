@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { retryIO } = require("../../src/platform/files");
 
 // The OpenRouter key: encrypted by the system (`cipher`, Electron's safeStorage) in key.bin. Without encryption the key
 // is kept in memory until the application closes; it is never written as plain text.
@@ -12,7 +13,7 @@ function createKeyStore({ filename, cipher }) {
       if (!fs.existsSync(filename)) return;
 
       try {
-        key = await cipher.decrypt(fs.readFileSync(filename));
+        key = await cipher.decrypt(retryIO(() => fs.readFileSync(filename)));
         saved = true;
       } catch {
         // Another Windows user or a copied profile: this key cannot be read here, the person enters it again.

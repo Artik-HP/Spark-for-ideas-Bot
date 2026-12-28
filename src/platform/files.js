@@ -69,7 +69,7 @@ function beforeExit(task) {
 module.exports = {
   exists: (filename) => fs.existsSync(filename),
   size: (filename) => fs.statSync(filename).size,
-  readText: (filename) => fs.readFileSync(filename, "utf8"),
+  readText: (filename) => retryIO(() => fs.readFileSync(filename, "utf8")),
   writeText: (filename, text) => fs.writeFileSync(filename, text, "utf8"),
   rename: (from, to) => fs.renameSync(from, to),
   copy: (from, to) => fs.copyFileSync(from, to),

@@ -28,9 +28,11 @@ export async function refreshState() {
   emit("state", shared.state);
 }
 
+export const BUSY = "Сначала дождись ответа на прошлый вопрос или отмени его.";
+
 // The model answers one question at a time. While it does, everything that asks it is switched off.
 export async function ask(name, args) {
-  if (shared.busy) throw new CallError({ code: "BUSY", message: "Сначала дождись ответа на прошлый вопрос или отмени его." });
+  if (shared.busy) throw new CallError({ code: "BUSY", message: BUSY });
 
   shared.busy = true;
   emit("busy", true);
@@ -42,6 +44,9 @@ export async function ask(name, args) {
     emit("answered");
   }
 }
+
+// The buttons that ask the model, also those drawn while it answers.
+export const lockAsks = (node) => node.querySelectorAll(".asks").forEach((entry) => { entry.disabled = shared.busy; });
 
 // Toasts live in the empty part of the sidebar, where they cover neither a button nor the text being typed.
 const MAX_TOASTS = 2;
@@ -92,8 +97,8 @@ export function savedNote(result) {
 
 // Saves an idea; a lookalike is a question first.
 export async function saveIdea(idea) {
-  const { title, pitch, first_step: step, tags } = idea;
-  const args = { title, pitch, first_step: step, tags };
+  const { title, pitch, first_step: step, tags, shown = false } = idea;
+  const args = { title, pitch, first_step: step, tags, shown };
   const result = await call("bank.save", args);
 
   if (!result.similar) {

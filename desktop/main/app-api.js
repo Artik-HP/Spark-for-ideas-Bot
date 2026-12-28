@@ -50,6 +50,7 @@ const recording = {
     return raw.length > config.MAX_AUDIO_BYTES ? { ok: false, error: "audio is too large" } : { ok: true, value: raw };
   }
 };
+const LONG_TEXT_MS = 120000;
 const ABOUT_PICTURE = "Что на изображении? Опиши важные детали и ответь по сути.";
 
 async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version = "", coreVersion = "", notify = () => {} }) {
@@ -72,7 +73,9 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
   const store = core.store.getStore();
   const tastes = core.profile.createProfiles();
   const running = new AsyncLocalStorage();
-  const models = createModels({ filename: file("models.json"), baseUrl: () => config.OPENROUTER_BASE_URL, key: () => keys.value() });
+  // Which window asks: its "Отменить" is about its own question.
+  const asking = new AsyncLocalStorage();
+  const models = createModels({ filenames: { text: file("models.json"), speech: file("speech-models.json") }, baseUrl: () => config.OPENROUTER_BASE_URL, key: () => keys.value() });
   const history = createUsageHistory(file("usage-history.json"));
   const usage = core.openrouter.usageMeter;
 
@@ -84,7 +87,8 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     },
     contextUserId: () => null,
     isOwner: () => true,
-    ownTimeZone: () => true
+    ownTimeZone: () => true,
+    client: () => ({ title: "Spark Ideas (Windows)", place: "приложении для Windows" })
   });
 
   core.lifecycle.resetModules();
@@ -97,6 +101,10 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
   core.lifecycle.registerModule("reminders", core.reminders.lifecycleHooks);
   core.lifecycle.registerModule("dailySpark", core.reminders.dailyHooks);
 
+  // A file held by another program stops the start here, before anything is written over it.
+  store.open();
+  core.reminders.returnShownReminders(store);
+
   const writer = core.deferred.createDeferredWriter({ store });
 
   try {
@@ -106,9 +114,17 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     core.logger.error("Working state was not restored:", error);
   }
 
+  const daily = core.reminders.dailyOf(store, ME);
+
+  // The person has moved to another time zone: nine o'clock is nine o'clock there.
+  if (daily && (daily.timeZone || "") !== (config.BOT_TIMEZONE || "")) {
+    core.reminders.setDaily(store, { chatId: ME, userId: ME, time: daily.time, timeZone: config.BOT_TIMEZONE }, Date.now());
+  }
+
   const reminders = core.reminders.startReminderScheduler({
     store,
-    send: async (chatId, message, item) => notify({ kind: "reminder", text: message, reminder: { text: item.text, idea: item.ideaId || null } }),
+    // Whoever shows it says whether it may still be missed: then it waits in the file for an answer.
+    send: async (chatId, message, item) => notify({ kind: "reminder", text: message, reminder: { id: item.id, text: item.text, idea: item.ideaId || null } }),
     isAllowed: async () => true,
     deliverDaily: async () => {
       const card = drawSpark({});
@@ -126,7 +142,8 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
 
   // ---------------------------------------------------------------- answers of the model
 
-  let current = null;
+  // The unfinished ones: the running one and those that wait for it.
+  const tasks = new Set();
   let queue = Promise.resolve();
 
   const person = () => ({ id: Number(ME), first_name: settings.get().name });
@@ -138,11 +155,12 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
   // The usual question: it goes into the talk, with its functions and memory.
   async function talk(build) {
     let ideas = [];
+    let cut = false;
 
     requireKey();
-    const reply = await core.engine.respond(ME, build(), person(), { type: "private", onIdeas: (shown) => { ideas = shown; } });
+    const reply = await core.engine.respond(ME, build(), person(), { type: "private", onIdeas: (shown) => { ideas = shown; }, onCut: () => { cut = true; } });
 
-    return { text: reply, ideas };
+    return { text: reply, ideas, cut };
   }
 
   async function answer(work, fallback) {
@@ -168,10 +186,11 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
   // One answer at a time, like in a chat of the bot. A cancelled one frees the queue at once: the request on its way
   // cannot be recalled (and may be billed), but nothing more is asked and its answer is not kept.
   function perform(paidWork, fallback) {
-    const task = { cancelled: false };
+    const task = { cancelled: false, window: asking.getStore() };
     const cancelled = new Promise((resolve, reject) => {
       task.cancel = () => {
         task.cancelled = true;
+        tasks.delete(task);
         task.onCancel?.();
         reject(new AppError("CANCELLED", "Ответ отменён."));
       };
@@ -179,20 +198,20 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     const job = queue.then(() => {
       if (task.cancelled) return cancelled;
 
-      current = task;
       const work = running.run(task, () => answer(paidWork, fallback));
 
       work.catch(() => {});
       return Promise.race([work, cancelled]);
-    }).finally(() => {
-      if (current === task) current = null;
-    });
+    }).finally(() => tasks.delete(task));
 
     cancelled.catch(() => {});
     queue = job.catch(() => {});
-    current ||= task;
-    return job;
+    tasks.add(task);
+    // One that still waits in the queue is cancelled at once, not when its turn comes.
+    return Promise.race([job, cancelled]);
   }
+
+  const cancelAll = () => tasks.forEach((task) => task.cancel());
 
   const ask = (build, fallback) => perform(() => talk(build), fallback);
 
@@ -220,10 +239,11 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
   // Asked beside the talk: the text may be anything the person has copied, and it stays out of the memory.
   const workOnText = ({ kind, text: content }) => perform(async () => {
     requireKey();
-    const reply = await core.openrouter.requestToolCompletion(textRequest(kind, content), { temperature: 0.3 });
+    // The answer is as long as the text itself, and a long one takes its time.
+    const reply = await core.openrouter.requestToolCompletion(textRequest(kind, content), { temperature: 0.3, maxTokens: Math.max(config.OPENROUTER_MAX_TOKENS, content.length), timeout: LONG_TEXT_MS });
 
     if (!reply.text.trim()) throw Object.assign(new Error("EMPTY"), { code: "EMPTY_REPLY" });
-    return { text: reply.text.trim(), ideas: [] };
+    return { text: reply.text.trim(), ideas: [], cut: reply.finishReason === "length" };
   });
 
   // ---------------------------------------------------------------- sparks
@@ -297,6 +317,14 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     }, () => cards.localSketch(spark, technique, { frame: frameOf(), mode, topic }));
   }
 
+  function ideasByTopic({ topic: about, kind }) {
+    return ask(() => [`${kind === "idea" ? "Придумай идеи" : "Устрой мозговой штурм"} по теме: ${about}`, frameLine()].filter(Boolean).join("\n"), () => {
+      const { spark, technique } = decode(drawSpark({}).code);
+
+      return cards.localSketch(spark, technique, { frame: frameOf(), topic: about });
+    });
+  }
+
   const votes = new Set();
 
   // ---------------------------------------------------------------- bank
@@ -327,7 +355,8 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     }
   }
 
-  function saveIdea({ force, ...shown }) {
+  // `shown`: the idea comes from an answer about a spark. Only then it says something about the person's taste.
+  function saveIdea({ force, shown: fromSpark, ...shown }) {
     const idea = core.present.toBankIdea(shown);
 
     if (!idea) assertNoSecret(shown.title, shown.pitch, shown.first_step, shown.tags);
@@ -344,7 +373,7 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     if (result.error === "similar_idea") return { similar: result.similar };
 
     settle(result);
-    const last = core.history.recent(ME).last;
+    const last = fromSpark ? core.history.recent(ME).last : null;
 
     if (last) learn("save", last);
     return { id: result.id, title: result.idea.title, updated: Boolean(result.updated) };
@@ -390,13 +419,20 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     return { id: result.id, at: Date.parse(result.dueAtUtc) };
   }
 
+  // A reminder that waits on the screen moves; one that Windows has shown is gone from the file and is set anew.
+  function snoozeReminder({ id: wanted, minutes, ...rest }) {
+    const moved = wanted ? core.reminders.postponeReminder(store, ME, wanted, Date.now() + minutes * 60 * 1000) : { ok: false };
+
+    return moved.ok ? { id: moved.id, at: moved.dueAt } : addReminder({ ...rest, minutes });
+  }
+
   function describeReminders() {
     const titles = new Map(bank.listFor(store, ME, ME, { limit: bank.IDEA_LIMITS.perScope }).ideas.map(({ id: code, title }) => [code, title]));
-    const daily = core.reminders.dailyOf(store, ME);
+    const every = core.reminders.dailyOf(store, ME);
 
     return {
       list: core.reminders.listReminders(store, ME, ME).map(({ id: code, dueAt, text: about, ideaId }) => ({ id: code, at: dueAt, text: about, idea: ideaId ? { id: ideaId, title: titles.get(ideaId) || "" } : null })),
-      daily: daily ? { time: daily.time, next: daily.nextAt } : null
+      daily: every ? { time: every.time, next: every.nextAt } : null
     };
   }
 
@@ -414,11 +450,13 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     async data() {
       const { data, failed } = await core.lifecycle.exportData({ userId: ME });
 
-      if (failed.length) throw new AppError("EXPORT_FAILED", "Часть данных не прочиталась, файл не создан. Попробуй ещё раз.");
+      // One damaged part must not keep the rest from being saved: the window says which one is missing.
+      if (failed.length && !Object.keys(data).length) throw new AppError("EXPORT_FAILED", "Данные не прочитались, файл не создан. Попробуй ещё раз.");
 
       return {
+        unavailable: failed,
         name: `my-data-${cards.dateStamp()}.json`,
-        content: core.redact(JSON.stringify({ version: core.transfer.VERSION, exportedAt: new Date().toISOString(), userId: ME, ...data }, null, 2))
+        content: core.redact(JSON.stringify({ version: core.transfer.VERSION, exportedAt: new Date().toISOString(), userId: ME, ...data, ...(failed.length ? { unavailable: failed } : {}) }, null, 2))
       };
     },
     bank() {
@@ -443,9 +481,16 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
 
       report.frame = Boolean(profile) && !Object.keys(own.frame).length && Object.keys(profile.frame || {}).length > 0;
       report.taste = Boolean(profile) && !own.taste.signals && Boolean(profile.taste?.signals);
-      report.daily = /^([01]\d|2[0-3]):[0-5]\d$/.test(found.daily?.time) && !core.reminders.dailyOf(store, ME) ? found.daily.time : null;
+      report.daily = typeof found.daily?.time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(found.daily.time) && !core.reminders.dailyOf(store, ME) ? found.daily.time : null;
 
-      report.lab = found.lab ? lab.importData(found.lab, { apply }) : { added: 0, known: 0, noRoom: 0, skipped: 0 };
+      report.lab = { added: 0, known: 0, noRoom: 0, skipped: 0 };
+      try {
+        if (found.lab) report.lab = lab.importData(found.lab, { apply });
+      } catch (error) {
+        // The file of this laboratory is damaged: the rest of the import has nothing to do with it.
+        core.logger.warn("The laboratory was not imported:", error);
+        report.lab.failed = true;
+      }
       if (apply && (report.frame || report.taste)) tastes.restore(ME, ME, profile);
       if (apply && report.daily) core.reminders.setDaily(store, { chatId: ME, userId: ME, time: report.daily, timeZone: config.BOT_TIMEZONE }, Date.now());
       return report;
@@ -462,6 +507,11 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     ...Object.values(core.local.PROJECT_KINDS).map(({ heading }) => `${heading}.`)
   ];
 
+  // A person may begin a message with the same words; the application adds the frame on the second line.
+  const TOPIC_HEADS = ["Придумай идеи по теме: ", "Устрой мозговой штурм по теме: "];
+  const isRequest = (content) => REQUEST_HEADS.some((head) => content.startsWith(head)) ||
+    (TOPIC_HEADS.some((head) => content.startsWith(head)) && /^[^\n]*\nРамки человека \(/.test(content));
+
   const PICTURE_HEAD = "[Image attached]";
 
   function describeMessage({ role, content }) {
@@ -470,7 +520,7 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
 
       return { role, request: true, text: ["Картинка", question === ABOUT_PICTURE ? "" : question].filter(Boolean).join(" · ") };
     }
-    if (role !== "user" || !REQUEST_HEADS.some((head) => content.startsWith(head))) return { role, text: content };
+    if (role !== "user" || !isRequest(content)) return { role, text: content };
 
     const lines = content.split("\n");
     const detail = lines.find((line) => /^(?:Тема|Слово|Область|Идея)[ :]/.test(line));
@@ -485,8 +535,9 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     if (command.open || command.text) return command;
 
     switch (command.action) {
-      case "idea": return ask(() => [`Придумай идеи по теме: ${command.topic}`, frameLine()].filter(Boolean).join("\n"));
-      case "brainstorm": return ask(() => [`Устрой мозговой штурм по теме: ${command.topic}`, frameLine()].filter(Boolean).join("\n"));
+      case "idea":
+      case "brainstorm": return ideasByTopic({ topic: command.topic, kind: command.action });
+      case "challenge": return ask(() => requests.challengeRequest(cards.drawChallenge(), command.idea));
       case "word": return ask(() => core.word.wordRequest(command.platform, command.word));
       case "persona": return setPersona(command);
       default: return workOnIdea(command);
@@ -516,7 +567,7 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
   const topic = { type: "string", min: 0, max: 500 };
   const ideaFields = {
     title: { type: "string", min: 2, max: 120 },
-    pitch: { type: "string", min: 5, max: 1000 },
+    pitch: { type: "string", lines: true, min: 5, max: 1000 },
     tags: { type: "list", maxItems: bank.IDEA_LIMITS.tags, item: { type: "string", min: 1, max: bank.IDEA_LIMITS.tagChars } }
   };
   const frameRule = (name) => ({ type: "enum", values: ["", ...Object.keys(core.profile.FRAMES[name].options)] });
@@ -542,14 +593,25 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
     "chat.transcribe": { spec: { audio: { ...recording, required: true } }, run: transcribe },
     "text.work": { spec: { kind: { type: "enum", values: Object.keys(TEXT_WORKS), required: true }, text: { ...text(), required: true } }, run: workOnText },
     "chat.cancel": { spec: none, run: () => {
-      current?.cancel();
-      return { cancelled: Boolean(current) };
+      const own = [...tasks].filter((task) => task.window === asking.getStore());
+
+      own.forEach((task) => task.cancel());
+      return { cancelled: own.length > 0 };
     } },
     "chat.persona": { spec: { persona: { type: "enum", values: core.persona.PERSONAS, required: true } }, run: setPersona },
     // Like /reset of the bot: the talk, saved facts and the taste. Ideas, frames and reminders stay.
     "chat.reset": { spec: none, run: async () => {
-      current?.cancel();
+      cancelAll();
       const { failed } = await core.lifecycle.forgetChat(ME);
+
+      try {
+        // The spare copies beside the files still hold what was forgotten.
+        core.memory.scrubBackup();
+        store.change(() => ({ ok: true }));
+      } catch (error) {
+        core.logger.warn("The spare copies were not cleaned:", error);
+        failed.push("backups");
+      }
 
       if (failed.length) throw new AppError("RESET_FAILED", "Память очищена не полностью. Попробуй ещё раз.");
       return {};
@@ -590,15 +652,20 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
       return { counted: true };
     } },
     "challenge.today": { spec: none, run: () => {
-      const { spark, technique, task } = cards.drawChallenge();
+      const at = Date.now();
+      const { spark, technique, task } = cards.drawChallenge(at);
 
-      return { task, card: sparkView({ spark, technique }) };
+      return { task, card: sparkView({ spark, technique }), at };
     } },
-    "challenge.answer": { spec: { text: { ...text(2000), required: true } }, run: ({ text: idea }) => ask(() => requests.challengeRequest(cards.drawChallenge(), idea)) },
+    // `at` is the moment of the card on the screen: after midnight the answer is still about that card.
+    "challenge.answer": {
+      spec: { text: { ...text(2000), required: true }, at: { type: "int", min: 0, max: 8e15, required: true } },
+      run: ({ text: idea, at }) => ask(() => requests.challengeRequest(cards.drawChallenge(at), idea))
+    },
 
     "ideas.topic": {
       spec: { topic: { type: "string", min: 2, max: 500, required: true }, kind: { type: "enum", values: ["idea", "brainstorm"], default: "idea" } },
-      run: ({ topic: about, kind }) => ask(() => [kind === "idea" ? `Придумай идеи по теме: ${about}` : `Устрой мозговой штурм по теме: ${about}`, frameLine()].filter(Boolean).join("\n"))
+      run: ideasByTopic
     },
     "ideas.word": {
       spec: { platform: { type: "enum", values: Object.keys(core.word.PLATFORMS), default: "windows" }, word: { type: "string", min: 1, max: core.word.MAX_WORD_CHARS, required: true } },
@@ -627,6 +694,7 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
         title: { ...ideaFields.title, required: true },
         pitch: { ...ideaFields.pitch, required: true },
         first_step: { type: "string", min: 0, max: 300 },
+        shown: { type: "bool", default: false },
         force: { type: "bool", default: false }
       },
       run: saveIdea
@@ -635,7 +703,7 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
       spec: {
         id,
         title: { type: "string", min: 2, max: bank.IDEA_LIMITS.titleChars },
-        pitch: { type: "string", min: 5, max: bank.IDEA_LIMITS.pitchChars },
+        pitch: { type: "string", lines: true, min: 5, max: bank.IDEA_LIMITS.pitchChars },
         next_step: { type: "string", min: 0, max: bank.IDEA_LIMITS.nextChars },
         tags: ideaFields.tags,
         status: { type: "enum", values: bank.IDEA_STATUSES }
@@ -671,6 +739,10 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
       spec: { text: { type: "string", min: 1, max: 200, required: true }, minutes: { type: "int", min: 1, max: 525600 }, at: { type: "string", max: 40 }, idea: { ...id, required: false } },
       run: addReminder
     },
+    "reminders.snooze": {
+      spec: { id: { ...id, required: false }, text: { type: "string", min: 1, max: 200, required: true }, minutes: { type: "int", min: 1, max: 1440, required: true }, idea: { ...id, required: false } },
+      run: snoozeReminder
+    },
     "reminders.cancel": { spec: { id }, run: ({ id: wanted }) => ({ cancelled: core.reminders.cancelReminders(store, ME, ME, wanted) }) },
     // The daily spark: "HH:MM", or empty to switch it off.
     "daily.set": {
@@ -701,12 +773,14 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
       if (patch.name) assertNoSecret(patch.name);
       settings.update(patch);
       applyConfig();
+      if (patch.name !== undefined) core.memory.renamePerson(ME, patch.name);
       return describeSettings();
     } },
     "key.set": { spec: { key: { type: "string", min: 10, max: 300, required: true } }, run: async ({ key }) => {
       const problem = config.openRouterKeyProblem(key);
 
-      if (problem) throw new AppError("BAD_KEY", "Это не похоже на ключ OpenRouter: он начинается с sk-or-.");
+      // A password or a key of another service must not leave this computer.
+      if (problem || !key.startsWith("sk-or-")) throw new AppError("BAD_KEY", "Это не похоже на ключ OpenRouter: он начинается с sk-or-.");
 
       // Checked before it is stored: a mistyped key must not replace a working one.
       const account = await models.checkKey(key);
@@ -724,7 +798,7 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
       if (!keys.value()) throw new AppError("NO_KEY", "Ключ не задан.");
       return models.checkKey();
     } },
-    "models.list": { spec: { refresh: { type: "bool", default: false } }, run: (args) => models.list(args) },
+    "models.list": { spec: { kind: { type: "enum", values: ["text", "speech"], default: "text" }, refresh: { type: "bool", default: false } }, run: (args) => models.list(args) },
     "usage.get": { spec: none, run: () => {
       const { day, requests: count, totalTokens, cost, byModel } = usage.snapshot();
 
@@ -747,12 +821,16 @@ async function createApp({ dataDir, cipher, timeZone = "", baseUrl = "", version
 
   return {
     actions,
+    // Runs an action for a window; `who` tells one from another.
+    asWindow: (who, work) => asking.run(who, work),
     files: transfer,
     // Delivers what is due now; the scheduler does the same by its timer.
     tick: reminders.tick,
+    // A reminder Windows took and then did not show: from now on it is only on the screen.
+    keepReminder: ({ id: code, text: about, idea }) => core.reminders.keepShownReminder(store, { id: code, chatId: ME, userId: ME, name: settings.get().name, text: about, ideaId: idea }, Date.now()),
     // Everything on disk, files released: called once, when the application quits.
     close() {
-      current?.cancel();
+      cancelAll();
       lab.close();
       reminders.stop();
       writer.flush();

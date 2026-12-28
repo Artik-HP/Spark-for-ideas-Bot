@@ -1,5 +1,5 @@
 // The lab: small programs from an idea to a file, two prompts side by side, first lessons of a language, one-file tools.
-import { ask, attempt, call, confirm, on, savedNote, toast } from "../api.mjs";
+import { ask, attempt, call, confirm, lockAsks, on, savedNote, toast } from "../api.mjs";
 import { answerTools, createAnswer, problemBody, waiting } from "../answer.mjs";
 import { button, choices, field, h, replace } from "../dom.mjs";
 
@@ -83,6 +83,8 @@ function createPrograms() {
   const about = h("div", { class: "row", hidden: true });
   const saved = h("div", { class: "stack" });
   let source = null;
+  // The program on the screen: a late answer about another one does not take its place.
+  let opened = null;
 
   const answer = createAnswer({ body: ({ ideas }) => [
     h("p", { class: "hint" }, "Это гипотезы: спрос и сроки никто не проверял."),
@@ -119,20 +121,24 @@ function createPrograms() {
   async function load() {
     const { projects } = await call("lab.list");
 
+    opened = null;
     replace(root, home);
+    lockAsks(root);
     replace(saved, rows(projects, "Возьми одну из придуманных программ, и она появится здесь.", ({ title, planned, tools }) => ({ title, note: [planned ? "есть план" : "без плана", tools ? `инструментов ${tools}` : ""].filter(Boolean).join(" · ") }), ({ id }) => openProject(id)));
   }
 
   async function openProject(id) {
     const project = await call("lab.project", { id });
     const { idea } = project;
+
+    opened = id;
     const result = place();
     const change = area({ rows: 2, maxlength: 2000, placeholder: "Например: без сервера, только для одного дома" });
     const plan = async (kind, args = {}) => {
-      if (await pay(result, "lab.plan", { id, kind, ...args })) await openProject(id);
+      if (await pay(result, "lab.plan", { id, kind, ...args }) && opened === id) await openProject(id);
     };
     const tool = async (kind) => {
-      if (await pay(result, "lab.tool", { kind, project: id })) await openProject(id);
+      if (await pay(result, "lab.tool", { kind, project: id }) && opened === id) await openProject(id);
     };
 
     replace(root,
@@ -152,6 +158,7 @@ function createPrograms() {
         button("Удалить", () => attempt(async () => {
           if (await removeItem("projects", id, project.title, project.tools.length ? "Программа исчезнет вместе с планом и своими инструментами." : "")) await load();
         }), { kind: "ghost danger-text" })));
+    lockAsks(root);
   }
 
   return { root, async show({ idea } = {}) {
@@ -251,6 +258,8 @@ function createCompare() {
 
 function createLessons() {
   const root = h("div", { class: "stack lab-part" });
+  // The course on the screen, as in createPrograms.
+  let opened = null;
   let language = "javascript";
   let level = "beginner";
   const goal = h("input", { type: "text", maxlength: 300, placeholder: "Необязательно" });
@@ -259,6 +268,7 @@ function createLessons() {
   async function load() {
     const { tracks } = await call("lab.list");
 
+    opened = null;
     replace(root,
       h("p", { class: "hint" }, "Три коротких занятия: прочитать пример и сказать, что выведет код. Ответ проверяется без модели. Если прислать свой код, его разберёт модель."),
       chips("Язык", LANGUAGES, (value) => { language = value; }, language),
@@ -269,14 +279,16 @@ function createLessons() {
       tracks.length ? rows(tracks, "", (track) => ({ title: `${LANGUAGES[track.language]}, ${LEVELS[track.level]}`, note: `${track.done} из 3` }), async ({ id }) => draw(await call("lab.track", { id }))) : null);
   }
 
-  function draw(track) {
+  // `written` is what the person has typed: it survives a hint and a wrong answer.
+  function draw(track, written = "") {
     const { id, lesson, plan, step, solved, finished, hint, solution, attempts } = track;
     const name = `${LANGUAGES[track.language]}, ${LEVELS[track.level]}`;
-    const reply = area({ rows: 2, maxlength: 8000, class: "code-input", placeholder: "Что выведет код" });
+    const reply = area({ value: written, rows: 2, maxlength: 8000, class: "code-input", placeholder: "Что выведет код" });
     const result = place();
-    const move = (kind) => attempt(async () => draw(await call("lab.step", { id, step: kind })));
+    const move = (kind) => attempt(async () => draw(await call("lab.step", { id, step: kind }), kind === "next" ? "" : reply.value));
     const last = attempts.at(-1);
 
+    opened = id;
     replace(root,
       button("← Все курсы", () => attempt(load), { kind: "small ghost" }),
       h("p", { class: "hint" }, `${name} · занятие ${step + 1} из ${plan.length}: ${plan.join(" → ")}`),
@@ -297,16 +309,17 @@ function createLessons() {
 
           const next = await pay(result, "lab.answer", { id, text: reply.value });
 
-          if (next) draw(next);
+          if (next && opened === id) draw(next, reply.value);
         }, { kind: "primary asks" }),
-        solved || hint ? null : button("Подсказка", () => move("hint"), { kind: "ghost" }),
-        solved || solution ? null : button("Показать ответ", () => move("solution"), { kind: "ghost" }),
+        solved || hint ? null : button("Подсказка", () => move("hint"), { kind: "ghost asks" }),
+        solved || solution ? null : button("Показать ответ", () => move("solution"), { kind: "ghost asks" }),
         solved && step + 1 < plan.length ? button("Следующее занятие", () => move("next"), { kind: "primary" }) : null,
         finished ? h("p", {}, h("strong", {}, "Курс пройден.")) : null,
         h("span", { class: "spacer" }),
         button("Удалить курс", () => attempt(async () => {
           if (await removeItem("tracks", id, name)) await load();
         }), { kind: "ghost danger-text" })));
+    lockAsks(root);
     reply.focus();
   }
 
@@ -315,7 +328,7 @@ function createLessons() {
   } };
 }
 
-function createTools() {
+function createTools({ onremoved }) {
   const wish = area({ placeholder: "Что он делает, что на входе и что на выходе. Например: цена по себестоимости и наценке, ввод 100 и 20 %, результат 120." });
   const result = place();
   const list = h("div", { class: "stack" });
@@ -324,7 +337,10 @@ function createTools() {
   async function load() {
     const { tools } = await call("lab.list");
 
-    replace(list, tools.length ? tools.map((tool) => toolCard(tool, { onremoved: load, title: tool.title })) : h("p", { class: "hint" }, "Готовые инструменты появятся здесь."));
+    replace(list, tools.length ? tools.map((tool) => toolCard(tool, { title: tool.title, onremoved: () => {
+      onremoved();
+      return load();
+    } })) : h("p", { class: "hint" }, "Готовые инструменты появятся здесь."));
   }
 
   return {
@@ -347,7 +363,9 @@ function createTools() {
 }
 
 export function createLabScreen() {
-  const parts = { programs: createPrograms(), compare: createCompare(), lessons: createLessons(), tools: createTools() };
+  const programs = createPrograms();
+  // A program shows the tools made for it: without one of them it is read again.
+  const parts = { programs, compare: createCompare(), lessons: createLessons(), tools: createTools({ onremoved: () => replace(programs.root) }) };
   let current = "programs";
 
   async function pick(name, params) {
@@ -359,7 +377,7 @@ export function createLabScreen() {
   const tabs = choices("Раздел лаборатории", [{ value: "programs", label: "Программы" }, { value: "compare", label: "Сравнить промпты" }, { value: "lessons", label: "Уроки" }, { value: "tools", label: "Инструменты" }], (name) => attempt(() => pick(name)), { value: current });
   const node = h("div", { class: "page" }, h("header", { class: "page-head" }, h("h1", {}, "Лаборатория")), tabs, Object.values(parts).map(({ root }) => root));
 
-  on("busy", (busy) => node.querySelectorAll(".asks").forEach((entry) => { entry.disabled = busy; }));
+  on("busy", () => lockAsks(node));
   // An import may have brought something.
   on("lab", () => {
     for (const { root } of [parts.programs, parts.lessons]) replace(root);

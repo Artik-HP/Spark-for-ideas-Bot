@@ -1,6 +1,6 @@
 const CONFIG = require("../config");
 const { promptText } = require("../platform/texts");
-const { ownTimeZone } = require("../session");
+const { client, ownTimeZone } = require("../session");
 const { sanitizeInline } = require("../utils/text");
 const { localParts } = require("../utils/time");
 
@@ -26,10 +26,11 @@ const PERSONA_ALIASES = {
 };
 const WEEKDAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
 const NAME_PLACEHOLDER = "{{BOT_NAME}}";
+const PLACE_PLACEHOLDER = "{{PLACE}}";
 
 const promptTexts = new Map();
 
-// The prompt file is the author's text, kept verbatim; only the bot name is filled in. split/join instead of replace,
+// The prompt file is the author's text, kept verbatim; only the bot name and the place (a bot in Telegram, an application) are filled in. split/join instead of replace,
 // so that a name containing "$&" is not read as a replacement pattern.
 function loadPrompt(persona = "companion") {
   const text = promptTexts.has(persona) ? "" : promptText(persona);
@@ -45,7 +46,9 @@ function loadPrompt(persona = "companion") {
       .replace(/\r\n/g, "\n")
       .trim()
       .split(NAME_PLACEHOLDER)
-      .join(name));
+      .join(name)
+      .split(PLACE_PLACEHOLDER)
+      .join(client().place));
   }
 
   return promptTexts.get(persona);

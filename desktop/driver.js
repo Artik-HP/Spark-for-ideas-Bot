@@ -44,7 +44,8 @@ async function relaunched(profile, act, patience) {
   }, "перезапуск", patience);
   const ended = () => listPages(port).then(() => false, () => true);
 
-  return { child: { kill: () => {} }, exited: until(ended, "выход", 120000).then(() => 0) };
+  // Its exit code is unknown, so there is none.
+  return { child: { kill: () => {} }, exited: until(ended, "выход", 120000).then(() => null) };
 }
 
 async function connect(profile, address, patience) {

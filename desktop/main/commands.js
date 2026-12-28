@@ -1,3 +1,4 @@
+const { looksLikeSparkCode } = require("../../src/ideas/code");
 const { cleanWord, parseWordArgument } = require("../../src/ideas/word");
 const { parseArgs } = require("../../src/companion/args");
 
@@ -10,6 +11,7 @@ const HELP = [
   "Здесь работают команды бота:",
   "/idea тема, /brainstorm тема, /word слово — придумать идеи;",
   "/evolve код, /combine код код, /plan, /spec, /mvp, /project код — работа с сохранённой идеей;",
+  "/spark код — открыть искру по коду, /challenge твоя идея — ответить на челлендж дня;",
   "/spark, /ideas, /frame, /lab, /challenge, /reset — открыть нужный экран;",
   "/style идеи, собеседник или классика — сменить характер."
 ].join("\n");
@@ -51,11 +53,12 @@ function parseCommand(message) {
       return persona ? { action: "persona", persona } : say("Характеры: /style идеи, /style собеседник, /style классика.");
     }
     case "spark":
+      return { open: "spark", ...(looksLikeSparkCode(argument) ? { code: argument } : {}) };
     case "modes":
     case "techniques":
       return { open: "spark" };
     case "challenge":
-      return { open: "challenge" };
+      return argument ? { action: "challenge", idea: argument } : { open: "challenge" };
     case "ideas": {
       const [first = "", second = ""] = words;
       const shown = ["show", "history", "история"].includes(first.toLowerCase()) ? parseArgs({ id: second }, { id: { type: "string", max: 20 } }) : null;

@@ -1,4 +1,4 @@
-import { attempt, call, on, shared, toast } from "../api.mjs";
+import { attempt, call, lockAsks, on, shared, toast } from "../api.mjs";
 import { createAnswer } from "../answer.mjs";
 import { button, choices, field, h, icon, replace } from "../dom.mjs";
 
@@ -122,31 +122,40 @@ export function createSparkScreen() {
 
   const today = createCard({});
   const task = h("p", { class: "task" });
+  // The challenge on the screen: its code and the moment it belongs to.
+  let shownCode = "";
+  let drawnAt = 0;
   const challenge = h("div", { class: "pane" },
-    h("p", { class: "hint" }, "Одна искра на всех сегодня: у бота и на сайте она такая же."),
+    h("p", { class: "hint" }, "Одна искра на весь день."),
     today.node, task,
-    askForm({ label: "Твоя идея", placeholder: "Опиши её парой предложений", submit: "Оценить", onsubmit: (value) => answer.run("challenge.answer", { text: value }) }));
+    askForm({ label: "Твоя идея", placeholder: "Опиши её парой предложений", submit: "Оценить", onsubmit: (value) => answer.run("challenge.answer", { text: value, at: drawnAt }) }));
 
   const panes = { random, topic: byTopic, word: byWord, challenge };
   const ways = choices("Откуда взять идею", [{ value: "random", label: "Случайная искра" }, { value: "topic", label: "По теме" }, { value: "word", label: "По слову" }, { value: "challenge", label: "Челлендж дня" }], open, { value: "random" });
 
+  const loadChallenge = () => attempt(async () => {
+    const drawn = await call("challenge.today");
+
+    // The same day: the answer below is still about this card.
+    if (drawn.card.code === shownCode) return;
+
+    answer.clear();
+    shownCode = drawn.card.code;
+    drawnAt = drawn.at;
+    today.draw(drawn.card);
+    task.textContent = `Задание: ${drawn.task}.`;
+  });
+
   function open(name) {
     for (const [id, pane] of Object.entries(panes)) pane.hidden = id !== name;
     answer.clear();
-    if (name === "challenge") {
-      attempt(async () => {
-        const drawn = await call("challenge.today");
-
-        today.draw(drawn.card);
-        task.textContent = `Задание: ${drawn.task}.`;
-      });
-    }
+    if (name === "challenge") loadChallenge();
   }
 
   open("random");
   const node = h("div", { class: "page" }, h("header", { class: "page-head" }, h("h1", {}, "Искра"), ways), random, byTopic, byWord, challenge, answer.node);
 
-  on("busy", (busy) => node.querySelectorAll(".asks").forEach((entry) => { entry.disabled = busy; }));
+  on("busy", () => lockAsks(node));
 
   return {
     node,
@@ -159,6 +168,8 @@ export function createSparkScreen() {
       if (wanted === "challenge") {
         ways.set("challenge");
         open("challenge");
+      } else if (!challenge.hidden) {
+        await loadChallenge();
       }
       if (!card) await roll();
     }

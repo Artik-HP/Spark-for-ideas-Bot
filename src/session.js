@@ -8,11 +8,13 @@ const SINGLE_PERSON = {
   contextUserId: () => null,
   isOwner: () => false,
   // Whether the time zone of the settings is the person's own. The bot's is that of the bot's owner.
-  ownTimeZone: () => false
+  ownTimeZone: () => false,
+  // How the requests are signed in the person's OpenRouter account, and where the model is told it is.
+  client: () => ({ title: "AI Telegram Bot", place: "Telegram" })
 };
 
 // What a session may leave out.
-const OPTIONAL = new Set(["ownTimeZone"]);
+const OPTIONAL = new Set(["ownTimeZone", "client"]);
 
 let current = SINGLE_PERSON;
 
@@ -32,5 +34,6 @@ module.exports = {
   checkContext: () => current.checkContext(),
   contextUserId: () => current.contextUserId(),
   isOwner: (id) => current.isOwner(id),
-  ownTimeZone: () => current.ownTimeZone()
+  ownTimeZone: () => current.ownTimeZone(),
+  client: () => current.client()
 };

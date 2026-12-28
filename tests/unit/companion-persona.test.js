@@ -39,12 +39,12 @@ test("U3: BOT_TIMEZONE — к «Сейчас» добавлено время п�
   assert.doesNotMatch(plain, /по поясу бота|Пояс бота/);
 });
 
-test("промпт собеседника: текст автора без изменений, подставлено только имя бота", () => {
+test("промпт собеседника: текст автора без изменений, подставлены только имя бота и место разговора", () => {
   const { loadPrompt } = loadPersona({ COMPANION_NAME: "Бублик" });
   const text = loadPrompt();
   const source = fs.readFileSync(PROMPT_FILE, "utf8");
 
-  assert.equal(text, source.replace(/\r\n/g, "\n").trim().split("{{BOT_NAME}}").join("Бублик"));
+  assert.equal(text, source.replace(/\r\n/g, "\n").trim().split("{{BOT_NAME}}").join("Бублик").split("{{PLACE}}").join("Telegram"));
   assert.ok(text.startsWith("Ты — Бублик, AI-собеседник в Telegram."));
   assert.doesNotMatch(text, /\{\{/);
   assert.match(text, /Функции нет в переданном списке — значит, её нет\./);
@@ -128,12 +128,12 @@ test("через движок идут идеи и собеседник; кла�
   assert.equal(usesCompanionEngine(undefined), false);
 });
 
-test("промпт идей: текст автора без изменений, имя бота подставлено, шаблонов не осталось", () => {
+test("промпт идей: текст автора без изменений, имя и место подставлены, шаблонов не осталось", () => {
   const { loadPrompt } = loadPersona({ COMPANION_NAME: "Бублик" });
   const text = loadPrompt("ideas");
   const source = fs.readFileSync(IDEAS_PROMPT_FILE, "utf8");
 
-  assert.equal(text, source.replace(/\r\n/g, "\n").trim().split("{{BOT_NAME}}").join("Бублик"));
+  assert.equal(text, source.replace(/\r\n/g, "\n").trim().split("{{BOT_NAME}}").join("Бублик").split("{{PLACE}}").join("Telegram"));
   assert.ok(text.startsWith("Ты — Бублик, AI-бот в Telegram, который придумывает новые идеи"));
   assert.doesNotMatch(text, /\{\{/);
   assert.notEqual(text, loadPrompt("companion"), "у каждого характера свой текст");

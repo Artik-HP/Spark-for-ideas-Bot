@@ -47,11 +47,12 @@ function createKeySection() {
 }
 
 function createModelSection() {
-  // What the list below chooses for. An empty value of the last two means "the same as in the chat".
+  // What the list below chooses for. An empty value means "the same as in the chat"; for speech the core chooses.
   const PURPOSES = {
     chat: { name: "model", label: "чат и идеи" },
     images: { name: "imageModel", label: "картинки" },
-    lab: { name: "labModel", label: "лаборатория" }
+    lab: { name: "labModel", label: "лаборатория" },
+    speech: { name: "sttModel", label: "речь" }
   };
   const wish = { query: "", tools: true, images: false, free: false, favorites: false };
   const boxes = {};
@@ -59,7 +60,9 @@ function createModelSection() {
   const current = h("div", { class: "stack" });
   const rows = h("ul", { class: "model-list" });
   const note = h("p", { class: "hint" });
-  let models = [];
+  // The models that write down speech are a list of their own, without prices and functions.
+  const lists = { text: [], speech: [] };
+  const kind = () => (purpose === "speech" ? "speech" : "text");
 
   const update = (patch, message) => attempt(async () => {
     await call("settings.update", patch);
@@ -86,12 +89,34 @@ function createModelSection() {
       wish[name] = on;
       boxes[name].checked = on;
     }
-    draw();
+    abilities.hidden = value === "speech";
+    if (lists[kind()].length) {
+      draw();
+      return;
+    }
+    // The rows of another purpose must not wait under this one.
+    replace(rows);
+    drawCurrent();
+    note.textContent = "Загружаю список…";
+    load();
   }, { value: purpose });
 
   function drawCurrent() {
     const { settings } = shared.state;
     const { name } = PURPOSES[purpose];
+    const models = lists[kind()];
+
+    if (purpose === "speech") {
+      const id = settings[name];
+      const model = models.find((entry) => entry.id === id);
+
+      replace(current,
+        h("p", {}, id ? [h("strong", {}, model?.name || id), ". Если она не ответит, попробую другие."] : "Диктовку расшифровывает проверенная модель, а если она не ответит — запасные."),
+        id ? button("Выбирать самому приложению", () => update({ [name]: "" }), { kind: "small ghost" }) : null,
+        id && models.length && !model ? h("p", { class: "notice problem" }, "Этой модели в OpenRouter больше нет. Выбери другую из списка.") : null);
+      return;
+    }
+
     const model = models.find(({ id }) => id === (settings[name] || settings.model));
 
     replace(current,
@@ -107,8 +132,9 @@ function createModelSection() {
     const { settings } = shared.state;
 
     drawCurrent();
-    const found = models.filter((model) => (!wish.query || `${model.name} ${model.id}`.toLowerCase().includes(wish.query)) &&
-      ["tools", "images", "free"].every((name) => !wish[name] || model[name]) && (!wish.favorites || settings.favorites.includes(model.id)));
+    const speech = purpose === "speech";
+    const found = lists[kind()].filter((model) => (!wish.query || `${model.name} ${model.id}`.toLowerCase().includes(wish.query)) &&
+      (speech || ["tools", "images", "free"].every((name) => !wish[name] || model[name])) && (!wish.favorites || settings.favorites.includes(model.id)));
 
     replace(rows, found.slice(0, SHOWN).map((model) => {
       const favorite = settings.favorites.includes(model.id);
@@ -117,7 +143,7 @@ function createModelSection() {
       const spare = settings.fallbackModels.includes(model.id);
 
       return h("li", { class: chosen ? "chosen" : "" },
-        h("div", { class: "model-name" }, h("strong", {}, model.name), h("span", { class: "hint" }, `${priceOf(model)} · память ${context(model.context)}${model.tools ? "" : " · без функций"}${model.images ? " · видит картинки" : ""}`)),
+        h("div", { class: "model-name" }, h("strong", {}, model.name), h("span", { class: "hint" }, speech ? model.id : `${priceOf(model)} · память ${context(model.context)}${model.tools ? "" : " · без функций"}${model.images ? " · видит картинки" : ""}`)),
         h("button", { type: "button", class: "icon-button star", "aria-pressed": String(favorite), title: favorite ? "Убрать из избранных" : "В избранные", "aria-label": `${favorite ? "Убрать из избранных" : "В избранные"}: ${model.name}`, onclick: () => update({ favorites: favorite ? settings.favorites.filter((id) => id !== model.id) : [...settings.favorites, model.id].slice(-50) }) }, "★"),
         purpose !== "chat" || chosen || spare || settings.fallbackModels.length >= 3 ? null : button("Запасная", () => update({ fallbackModels: [...settings.fallbackModels, model.id] }, "Она ответит, если основная недоступна."), { kind: "small ghost" }),
         button(chosen ? "Выбрана" : "Выбрать", () => update(purpose === "chat" ? { model: model.id, fallbackModels: settings.fallbackModels.filter((id) => id !== model.id) } : { [name]: model.id }, purpose === "chat" ? `Теперь отвечает ${model.name}.` : `${model.name}: ${label}.`), { kind: "small", disabled: chosen }));
@@ -126,27 +152,51 @@ function createModelSection() {
   }
 
   async function load(refresh = false) {
-    try {
-      const result = await call("models.list", { refresh });
+    const wanted = kind();
 
-      models = result.models;
+    try {
+      const result = await call("models.list", { kind: wanted, refresh });
+
+      lists[wanted] = result.models;
+      // Another purpose was chosen meanwhile.
+      if (wanted !== kind()) return;
       draw();
       if (result.stale) note.textContent = `Нет связи с OpenRouter: список от ${new Date(result.at).toLocaleDateString("ru")}.`;
       if (refresh && !result.stale) toast("Список моделей обновлён.");
     } catch (error) {
+      if (wanted !== kind()) return;
+      replace(rows);
       drawCurrent();
       note.textContent = error.message;
     }
   }
 
-  on("state", () => (models.length ? draw() : drawCurrent()));
+  // Another setting must not redraw the list under the pointer.
+  const chosenOf = ({ settings }) => JSON.stringify([...Object.values(PURPOSES).map(({ name }) => settings[name]), settings.fallbackModels, settings.favorites]);
+  let drawn = chosenOf(shared.state);
+
+  on("state", (state) => {
+    if (chosenOf(state) === drawn) return;
+    drawn = chosenOf(state);
+    if (lists[kind()].length) draw();
+    else drawCurrent();
+  });
+
+  const abilities = h("div", { class: "row" }, flag("tools", "умеет функции"), flag("images", "видит картинки"), flag("free", "бесплатные"));
 
   return {
     node: h("section", { class: "stack" }, h("h2", {}, "Модель"), purposes, current, search,
-      h("div", { class: "row" }, flag("tools", "умеет функции"), flag("images", "видит картинки"), flag("free", "бесплатные"), flag("favorites", "избранные"), h("span", { class: "spacer" }), button("Обновить список", () => load(true), { kind: "small ghost" })),
+      h("div", { class: "row" }, abilities, flag("favorites", "избранные"), h("span", { class: "spacer" }), button("Обновить список", () => load(true), { kind: "small ghost" })),
       note, rows),
     load
   };
+}
+
+// Which model took the tokens of the day.
+function describeModels(byModel = {}) {
+  const spent = Object.entries(byModel).filter(([, tokens]) => tokens > 0).sort((a, b) => b[1] - a[1]);
+
+  return spent.length ? h("div", { class: "hint" }, spent.map(([id, tokens]) => h("div", {}, `${id}: ${tokens.toLocaleString("ru")}`))) : null;
 }
 
 function createUsageSection() {
@@ -159,7 +209,7 @@ function createUsageSection() {
 
       replace(body, history.length
         ? h("table", {}, h("thead", {}, h("tr", {}, ["День", "Запросов", "Токенов", "Цена"].map((name) => h("th", { scope: "col" }, name)))),
-          h("tbody", {}, history.slice(0, 14).map(({ day, requests, tokens, cost }) => h("tr", {}, h("td", {}, new Date(`${day}T12:00:00`).toLocaleDateString("ru", { day: "numeric", month: "long" })), h("td", {}, String(requests)), h("td", {}, tokens.toLocaleString("ru")), h("td", {}, cost ? `$${cost.toFixed(4)}` : "—")))))
+          h("tbody", {}, history.slice(0, 14).map(({ day, requests, tokens, cost, byModel }) => h("tr", {}, h("td", {}, h("div", {}, new Date(`${day}T12:00:00`).toLocaleDateString("ru", { day: "numeric", month: "long" })), describeModels(byModel)), h("td", {}, String(requests)), h("td", {}, tokens.toLocaleString("ru")), h("td", {}, cost ? `$${cost.toFixed(4)}` : "—")))))
         : h("p", { class: "hint" }, "Модель ещё ни о чём не спрашивали."));
     }
   };
@@ -184,12 +234,17 @@ function createOtherSection() {
     field("Тема", choices("Тема", [{ value: "system", label: "как в Windows" }, { value: "light", label: "светлая" }, { value: "dark", label: "тёмная" }], (theme) => save({ theme }), { value: settings.theme })));
 }
 
-// A combination is read from the physical keys, so that it is the same in any keyboard layout.
+// A combination is read from the physical keys, so that it is the same in any keyboard layout. "" for one that would
+// take a usual key away from other programs (the same rule: HOTKEY in main/settings.js), null while it is not complete.
 function readCombination(event) {
   const key = event.code.match(/^(?:Key([A-Z])|Digit(\d)|(F(?:[1-9]|1[0-2]))|(Space))$/)?.slice(1).find(Boolean);
   const held = [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", event.metaKey && "Super"].filter(Boolean);
 
-  return key && held.some((name) => name !== "Shift") ? [...held, key].join("+") : null;
+  if (!key) return null;
+
+  const enough = held.some((name) => name !== "Shift") && (/^F\d/.test(key) ? `${held}+${key}` !== "Alt+F4" : held.length > 1);
+
+  return enough ? [...held, key].join("+") : "";
 }
 
 function createDeskSection() {
@@ -215,7 +270,12 @@ function createDeskSection() {
     event.preventDefault();
     const combination = readCombination(event);
 
-    if (combination) save({ hotkey: combination });
+    if (combination) {
+      save({ hotkey: combination });
+    } else if (combination === "") {
+      note.classList.add("problem-text");
+      note.textContent = "Это сочетание нужно другим программам. Возьми две клавиши из Ctrl, Alt, Shift и Win и букву, например Ctrl+Alt+I, или Ctrl и F1–F12.";
+    }
   } });
   const tray = h("input", { type: "checkbox", checked: settings.closeToTray, onchange: () => save({ closeToTray: tray.checked }) });
 
@@ -248,22 +308,26 @@ function createDeskSection() {
     why);
 }
 
+const PARTS = { chatMemory: "разговор", facts: "факты о тебе", ideaBank: "банк идей", sparkProfile: "рамки и вкус", reminders: "напоминания", dailySpark: "искра дня", lab: "лаборатория" };
+const NOT_IN_FILE = "Разговора, картинок, ключа, прежних версий идей и персонажей RPG в файле нет.";
+
 const counted = (label, { added, known, noRoom, skipped, past = 0 }) => (added || known || noRoom || skipped || past
   ? `${label}: добавлю ${added}${known ? `, уже есть ${known}` : ""}${noRoom ? `, не поместится ${noRoom}` : ""}${past ? `, в прошлом ${past}` : ""}${skipped ? `, пропущу ${skipped}` : ""}`
   : null);
 
 function createDataSection() {
   const save = (what) => attempt(async () => {
-    const { saved, name } = await call("file.save", { what });
+    const { saved, name, unavailable = [] } = await call("file.save", { what });
 
-    if (saved) toast(`Сохранено: ${name}`);
+    if (saved && unavailable.length) toast(`Сохранено: ${name}. Но не прочиталось: ${unavailable.map((part) => PARTS[part] || part).join(", ")}. Этого в файле нет.`, { problem: true });
+    else if (saved) toast(`Сохранено: ${name}`);
   });
   const load = () => attempt(async () => {
     const { chosen, name, report } = await call("file.open");
 
     if (!chosen) return;
 
-    const lines = [counted("Идеи", report.ideas), counted("Факты о тебе", report.facts), counted("Напоминания", report.reminders), counted("Лаборатория", report.lab),
+    const lines = [counted("Идеи", report.ideas), counted("Факты о тебе", report.facts), counted("Напоминания", report.reminders), report.lab.failed ? "Лаборатория: её файл на этом компьютере не читается, поэтому из выгрузки её не возьму" : counted("Лаборатория", report.lab),
       report.frame ? "Рамки: возьму из файла" : null, report.taste ? "Вкус искр: возьму из файла" : null, report.daily ? `Искра дня: включу в ${report.daily}` : null].filter(Boolean);
     const useful = report.ideas.added || report.facts.added || report.reminders.added || report.lab.added || report.frame || report.taste || report.daily;
     const choice = await confirm({ title: `Файл «${name}»`, text: useful ? `${lines.join("\n")}\n\nТо, что уже есть, не изменится.` : "Всё из этого файла уже есть, добавлять нечего.", actions: useful ? [{ label: "Добавить", value: "yes" }] : [] });
@@ -275,7 +339,7 @@ function createDataSection() {
     toast("Готово: данные добавлены.");
   });
   const erase = () => attempt(async () => {
-    const first = await confirm({ title: "Удалить все данные?", text: "С этого компьютера исчезнут идеи, разговор, рамки, напоминания, настройки и ключ. Вернуть их будет нельзя. Если они могут пригодиться, сначала сохрани файл.", actions: [{ label: "Продолжить", value: "yes", kind: "danger" }] });
+    const first = await confirm({ title: "Удалить все данные?", text: `С этого компьютера исчезнут идеи, разговор, рамки, напоминания, настройки и ключ. Вернуть их будет нельзя. Если они могут пригодиться, сначала сохрани файл. ${NOT_IN_FILE}`, actions: [{ label: "Продолжить", value: "yes", kind: "danger" }] });
 
     if (first !== "yes") return;
     if (await confirm({ title: "Точно удалить?", text: "Приложение сотрёт данные и откроется заново, пустым.", actions: [{ label: "Удалить всё", value: "yes", kind: "danger" }] }) === "yes") await call("app.erase", { sure: "удалить" });
@@ -284,7 +348,7 @@ function createDataSection() {
   return h("section", { class: "stack" }, h("h2", {}, "Данные"),
     h("p", { class: "hint" }, "Идеи, разговор и настройки лежат только на этом компьютере. В OpenRouter уходит лишь то, что ты спрашиваешь у модели."),
     h("div", { class: "row" }, button("Сохранить всё в файл", () => save("data")), button("Банк идей для чтения", () => save("bank")), button("Добавить из файла", load)),
-    h("p", { class: "hint" }, "Подходит и файл, который бот присылает по команде /export. Разговора, картинок и ключа в файле нет."),
+    h("p", { class: "hint" }, `Подходит и файл, который бот присылает по команде /export. ${NOT_IN_FILE}`),
     h("div", { class: "row" }, button("Открыть папку", () => attempt(() => call("app.folder")), { kind: "ghost" }), button("Удалить все данные", erase, { kind: "ghost danger-text" })));
 }
 
@@ -300,7 +364,6 @@ function createAboutSection() {
 export function createSettingsScreen() {
   const model = createModelSection();
   const usage = createUsageSection();
-  let loaded = false;
 
   return {
     node: h("div", { class: "page" }, h("header", { class: "page-head" }, h("h1", {}, "Настройки")),
@@ -308,10 +371,8 @@ export function createSettingsScreen() {
     async show() {
       await refreshState();
       await usage.load();
-      if (!loaded) {
-        loaded = true;
-        await model.load();
-      }
+      // The main process keeps the list for a day, so this is cheap.
+      await model.load();
     }
   };
 }

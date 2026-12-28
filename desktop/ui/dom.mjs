@@ -37,7 +37,8 @@ export function button(label, onclick, { kind = "", name, ...props } = {}) {
 export const iconButton = (name, label, onclick) => h("button", { type: "button", class: "icon-button", title: label, "aria-label": label, onclick }, icon(name));
 
 export function field(label, control, hint) {
-  return h("label", { class: "field" }, h("span", { class: "field-label" }, label), control, hint ? h("span", { class: "hint" }, hint) : null);
+  // Inside a <label> a click on the caption or beside the chips would press the first chip.
+  return h(control.getAttribute("role") === "group" ? "div" : "label", { class: "field" }, h("span", { class: "field-label" }, label), control, hint ? h("span", { class: "hint" }, hint) : null);
 }
 
 // A row of buttons of which one is pressed. `onpick` gets the value; the caller redraws with `set`.

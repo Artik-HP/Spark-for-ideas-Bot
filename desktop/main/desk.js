@@ -2,7 +2,7 @@ const { app, BrowserWindow, Menu, Notification, Tray, globalShortcut, screen } =
 const path = require("path");
 
 // The parts of the application outside its window: the icon in the tray, the hotkey, the quick window and the
-// notifications of Windows. `actions` are the core's, `open(target)` shows the main window on a screen.
+// notifications of Windows. `open(target)` shows the main window on a screen, `postpone` moves a reminder.
 
 const ICON = path.join(__dirname, "icon.ico");
 const SNOOZE_MINUTES = 15;
@@ -10,7 +10,7 @@ const SNOOZE_MINUTES = 15;
 const QUICK = { width: 640, height: 184 };
 const QUICK_TALL = 480;
 
-function createDesk({ installed, actions, takeShot, url, webPreferences, open, isWindowActive, showInWindow, warn }) {
+function createDesk({ installed, postpone, keepReminder, takeShot, url, webPreferences, open, isWindowActive, showInWindow, warn }) {
   // Electron forgets a notification nobody holds, and its buttons stop working.
   const shown = new Set();
   let tray = null;
@@ -20,6 +20,8 @@ function createDesk({ installed, actions, takeShot, url, webPreferences, open, i
   // The hint over the icon in the tray: what a click on it does, and one that came before the icon.
   let onballoon = null;
   let early = null;
+  // Daily sparks put off by the person.
+  const later = new Set();
 
   function hideQuick() {
     if (!quick?.isVisible()) return false;
@@ -126,27 +128,42 @@ function createDesk({ installed, actions, takeShot, url, webPreferences, open, i
     notification.show();
   }
 
-  const snooze = ({ text, idea }) => actions["reminders.add"].run({ text, minutes: SNOOZE_MINUTES, idea: idea || undefined });
-
+  // Answers { keep: true } when the event is only on the screen of the window, where it may never be seen.
   function notify(event) {
-    const inWindow = () => showInWindow(event);
+    let keep = false;
+    let answered = false;
+    const inWindow = () => {
+      keep = true;
+      showInWindow(event);
+    };
 
     if (isWindowActive()) {
       inWindow();
-      return;
+      return { keep };
     }
 
+    const answer = () => {
+      answered = true;
+      return { keep };
+    };
     const fallback = () => {
       open({});
       inWindow();
+      // Too late to answer: the reminder has left the file already.
+      if (!answered || event.kind !== "reminder") return;
+      try {
+        keepReminder(event.reminder);
+      } catch {
+        warn("The reminder on the screen was not kept on the disk.");
+      }
     };
+
+    // The hint over the tray icon has no buttons and goes away by itself: the event also waits in the window.
+    if (!installed) inWindow();
 
     if (event.kind === "reminder") {
       const { reminder } = event;
       const target = reminder.idea ? { screen: "bank", id: reminder.idea } : { screen: "reminders" };
-
-      // The hint over the tray icon has no buttons and goes away by itself: the reminder also waits in the window.
-      if (!installed) inWindow();
 
       present({
         title: "Напоминание",
@@ -155,14 +172,17 @@ function createDesk({ installed, actions, takeShot, url, webPreferences, open, i
         fallback,
         buttons: [{ label: "Открыть", run: () => open(target) }, { label: `Отложить на ${SNOOZE_MINUTES} минут`, run: () => {
           try {
-            snooze(reminder);
+            postpone({ id: reminder.id, text: reminder.text, minutes: SNOOZE_MINUTES, idea: reminder.idea || undefined });
+            showInWindow({ kind: "reminders" });
           } catch {
             // Ten reminders already: better seen now than lost.
             fallback();
           }
         } }]
       });
-      return;
+      // The list on the screen, if it is open, has one reminder less.
+      showInWindow({ kind: "reminders" });
+      return answer();
     }
 
     const { forgotten } = event;
@@ -173,8 +193,20 @@ function createDesk({ installed, actions, takeShot, url, webPreferences, open, i
       body: `${event.text}${forgotten ? `\nА идея «${forgotten.title}» ждёт уже ${forgotten.days} дн.` : ""}`,
       onclick: () => open(target),
       fallback,
-      buttons: [{ label: "Открыть", run: () => open(target) }, ...(forgotten ? [{ label: "К забытой идее", run: () => open({ screen: "bank", id: forgotten.id }) }] : [])]
+      buttons: [
+        { label: "Открыть", run: () => open(target) },
+        ...(forgotten ? [{ label: "К забытой идее", run: () => open({ screen: "bank", id: forgotten.id }) }] : []),
+        { label: `Отложить на ${SNOOZE_MINUTES} минут`, run: () => {
+          const timer = setTimeout(() => {
+            later.delete(timer);
+            notify(event);
+          }, SNOOZE_MINUTES * 60 * 1000);
+
+          later.add(timer);
+        } }
+      ]
     });
+    return { keep };
   }
 
   return {
@@ -201,6 +233,7 @@ function createDesk({ installed, actions, takeShot, url, webPreferences, open, i
       if (early) balloon(early);
     },
     stop() {
+      later.forEach(clearTimeout);
       globalShortcut.unregisterAll();
       tray?.destroy();
       tray = null;
