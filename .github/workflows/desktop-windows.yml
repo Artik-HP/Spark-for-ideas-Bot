@@ -1,0 +1,82 @@
+# Собирает Windows-приложение «Генератор идей» (desktop/) в установщик и portable-файл.
+# - Вручную (Actions → Windows app → Run workflow) и в pull request с изменениями приложения или ядра:
+#   файлы лежат в артефакте Spark-Ideas-Windows на странице запуска.
+# - При публикации релиза на GitHub: те же файлы и SHA256SUMS.txt прикрепляются к этому релизу.
+# Сам workflow релизы не создаёт и ничего не подписывает.
+name: Windows app
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "src/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/desktop-windows.yml"
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+
+      - name: Install bot and app dependencies
+        run: |
+          npm ci
+          npm run desktop:install
+
+      - name: Build installer and portable file
+        run: npm run desktop:build
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Set-Location desktop/release
+          Get-ChildItem -Filter "Spark-Ideas-*.exe" | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Spark-Ideas-Windows
+          path: |
+            desktop/release/Spark-Ideas-Setup-*.exe
+            desktop/release/Spark-Ideas-Portable-*.exe
+            desktop/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Check the built files
+        run: npm run desktop:verify
+
+      - name: Attach files to the published release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem desktop/release -Filter "Spark-Ideas-*.exe" | ForEach-Object { $_.FullName }
+          gh release upload "${{ github.event.release.tag_name }}" @files desktop/release/SHA256SUMS.txt --clobber
