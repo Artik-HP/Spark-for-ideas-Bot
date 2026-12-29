@@ -207,4 +207,4 @@ async function startWindow({ profile = newProfile(), or, exe, args = [], env, ru
   };
 }
 
-module.exports = { launch, newProfile, pagesOf, relaunched, startWindow, until };
+module.exports = { launch, newProfile, pagesOf, readPort, relaunched, startWindow, until };
