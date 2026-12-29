@@ -1,19 +1,12 @@
-# Собирает Windows-приложение «Генератор идей» (desktop/) в установщик и portable-файл.
-# - Вручную (Actions → Windows app → Run workflow) и в pull request с изменениями приложения или ядра:
-#   файлы лежат в артефакте Spark-Ideas-Windows на странице запуска.
-# - При публикации релиза на GitHub: те же файлы и SHA256SUMS.txt прикрепляются к этому релизу.
+# Файлы Windows-приложения «Генератор идей» (desktop/) для скачивания: установщик, portable-файл и SHA256SUMS.txt.
+# Проверку сборки в каждом pull request по-прежнему делает задание «Windows app» в ci.yml; там файлы не сохраняются.
+# - Вручную (Actions → «Windows app files» → Run workflow): файлы в артефакте Spark-Ideas-Windows на странице запуска.
+# - При публикации релиза на GitHub: те же файлы прикрепляются к этому релизу.
 # Сам workflow релизы не создаёт и ничего не подписывает.
-name: Windows app
+name: Windows app files
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "desktop/**"
-      - "src/**"
-      - "package.json"
-      - "package-lock.json"
-      - ".github/workflows/desktop-windows.yml"
   release:
     types: [published]
 
@@ -31,9 +24,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -46,8 +39,10 @@ jobs:
           npm ci
           npm run desktop:install
 
+      # Антивирус может держать установщик между двумя записями ("Can't open output file"), поэтому есть вторая попытка,
+      # как в ci.yml.
       - name: Build installer and portable file
-        run: npm run desktop:build
+        run: npm run desktop:build || npm run desktop:build
 
       - name: Checksums
         shell: pwsh

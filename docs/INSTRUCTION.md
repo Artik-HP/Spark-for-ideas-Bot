@@ -1,6 +1,6 @@
 # Генератор идей (AI_BOT, Spark) — подробная инструкция пользователя
 
-> **Версия бота:** 1.3.1 (релиз «исправления Spark Engine 3» от 27.12.2026) · **Windows-приложение:** 1.0.0 (собирается workflow «Windows app» в GitHub Actions)
+> **Версия бота:** 1.3.1 (релиз «исправления Spark Engine 3» от 27.12.2026) · **Windows-приложение:** 1.0.0 (собирается workflow «Windows app files» в GitHub Actions)
 > **Где работает:** Telegram-бот, веб-страница с искрами, приложение для Windows 10/11 · **Репозиторий:** `Artik-HP/Spark-for-ideas-Bot`
 >
 > Как собрана эта инструкция: основу составляет README репозитория (версия 1.3.1). Добавлены быстрый старт, памятка по командам и полный список имён переменных окружения из `.env.example`. Проверено 29.12.2026. Глубже по отдельным темам — `docs/IDEAS.md`, `docs/SPARK_ENGINE.md`, `docs/COMPANION.md`, `docs/AI_LAB.md`, `docs/DESKTOP.md`.
@@ -91,7 +91,7 @@
 
 ### Windows-приложение
 
-Готовые файлы собирает GitHub Actions: **Actions → «Windows app» → «Run workflow»**, затем скачайте артефакт `Spark-Ideas-Windows` (установщик, portable-файл, `SHA256SUMS.txt`). При публикации релиза файлы прикрепляются к нему сами. Собрать на своём компьютере (нужен Node.js 22.12+ и интернет):
+Готовые файлы собирает GitHub Actions: **Actions → «Windows app files» → «Run workflow»**, затем скачайте артефакт `Spark-Ideas-Windows` (установщик, portable-файл, `SHA256SUMS.txt`). При публикации релиза файлы прикрепляются к нему сами. Собрать на своём компьютере (нужен Node.js 22.12+ и интернет):
 
 ```powershell
 npm ci
@@ -384,9 +384,9 @@ npm run desktop:build
 
 ### Установка приложения
 
-Готовые файлы собирает GitHub Actions, workflow «Windows app» (`.github/workflows/desktop-windows.yml`):
+Готовые файлы собирает GitHub Actions, workflow «Windows app files» (`.github/workflows/desktop-windows.yml`):
 
-- **Вручную:** Actions → «Windows app» → «Run workflow». Установщик, portable-файл и `SHA256SUMS.txt` появятся в артефакте `Spark-Ideas-Windows` на странице запуска (хранятся 30 дней).
+- **Вручную:** Actions → «Windows app files» → «Run workflow». Установщик, portable-файл и `SHA256SUMS.txt` появятся в артефакте `Spark-Ideas-Windows` на странице запуска (хранятся 30 дней).
 - **С релизом:** когда вы публикуете релиз на GitHub, те же файлы прикрепляются к нему сами. Сам workflow релизы не создаёт.
 
 Собрать самому можно и на своём компьютере. Для сборки нужен Node.js 22.12 или новее (самому боту хватает 20.19) и интернет: при первом запуске или сборке скачивается Electron.
@@ -740,5 +740,5 @@ npm run check
 ## Что в инструкции не проверено
 
 - Бот и приложение не запускались: описание по README и документации репозитория.
-- В релизах v1.3.0 и v1.3.1 файлов Windows-приложения нет: они появятся у следующего опубликованного релиза или в артефакте ручного запуска workflow «Windows app». Сам workflow на GitHub ещё не запускался.
+- В релизах v1.3.0 и v1.3.1 файлов Windows-приложения нет: они появятся у следующего опубликованного релиза или в артефакте ручного запуска workflow «Windows app files». Сам workflow на GitHub ещё не запускался.
 - Изменения из раздела «Не выпущено» в CHANGELOG (новая модель расшифровки голоса, `AI_DAILY_COST_BUDGET`) уже в коде `main`, но в релиз ещё не вошли.

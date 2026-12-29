@@ -285,9 +285,9 @@
 
 ### Установка приложения
 
-Готовые файлы собирает GitHub Actions, workflow «Windows app» (`.github/workflows/desktop-windows.yml`):
+Готовые файлы собирает GitHub Actions, workflow «Windows app files» (`.github/workflows/desktop-windows.yml`):
 
-- **Вручную:** Actions → «Windows app» → «Run workflow». Установщик, portable-файл и `SHA256SUMS.txt` появятся в артефакте `Spark-Ideas-Windows` на странице запуска (хранятся 30 дней).
+- **Вручную:** Actions → «Windows app files» → «Run workflow». Установщик, portable-файл и `SHA256SUMS.txt` появятся в артефакте `Spark-Ideas-Windows` на странице запуска (хранятся 30 дней).
 - **С релизом:** когда вы публикуете релиз на GitHub, те же файлы прикрепляются к нему сами. Сам workflow релизы не создаёт.
 
 Собрать самому можно и на своём компьютере. Для сборки нужен Node.js 22.12 или новее (самому боту хватает 20.19) и интернет: при первом запуске или сборке скачивается Electron.
