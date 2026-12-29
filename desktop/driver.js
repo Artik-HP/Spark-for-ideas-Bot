@@ -20,11 +20,18 @@ async function until(check, what, timeoutMs = 15000) {
   }
 }
 
-// Chromium writes the port it has chosen into the profile.
+// Chromium writes the port it has chosen into the profile. On Windows the file can be held open while it is being written
+// (EBUSY, EPERM): then it is not known yet (null), and the caller asks again on its next round.
 function readPort(profile) {
   const file = path.join(profile, "DevToolsActivePort");
 
-  return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return "";
+    if (error.code === "EBUSY" || error.code === "EPERM") return null;
+    throw error;
+  }
 }
 
 const listPages = async (port) => (await fetch(`http://127.0.0.1:${port.split("\n")[0]}/json/list`)).json();
@@ -33,7 +40,11 @@ const pagesOf = async (profile, patience) => listPages(await until(() => readPor
 // The program starts itself again after `act`. Nobody here is the parent of the new process: it has ended when its port
 // is silent.
 async function relaunched(profile, act, patience) {
-  const old = readPort(profile);
+  const { port: old } = await until(() => {
+    const port = readPort(profile);
+
+    return port === null ? null : { port };
+  }, "порт отладки", patience);
 
   await act();
 
