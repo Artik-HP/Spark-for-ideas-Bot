@@ -26,10 +26,11 @@ jobs:
       # сжатием проверка portable-файла не находит папку распаковки (ENOENT в countFiles), поэтому здесь те же файлы,
       # что прошли проверку. Они больше, но устанавливаются и работают так же.
       ELECTRON_BUILDER_COMPRESSION_LEVEL: 1
-    permissions:
-      contents: write
+    # Сборка запускает npm ci и скрипты проекта, поэтому токен здесь только на чтение.
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
@@ -72,11 +73,25 @@ jobs:
       - name: Check the built files
         run: npm run desktop:verify
 
+  # Прикрепление к релизу — отдельное задание: право на запись есть только у него, и кода из репозитория оно не запускает.
+  # Оно стартует, только если сборка и проверка файлов прошли.
+  release-files:
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Spark-Ideas-Windows
+          path: files
+
       - name: Attach files to the published release
-        if: github.event_name == 'release'
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          $files = Get-ChildItem desktop/release -Filter "Spark-Ideas-*.exe" | ForEach-Object { $_.FullName }
-          gh release upload "${{ github.event.release.tag_name }}" @files desktop/release/SHA256SUMS.txt --clobber
+          ls -l files
+          gh release upload "$TAG" files/* --clobber --repo "$GITHUB_REPOSITORY"
