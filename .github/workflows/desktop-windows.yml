@@ -19,59 +19,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    env:
-      # Как в задании «Windows app» в ci.yml: desktop:verify проверен на файлах, упакованных быстрым сжатием. С обычным
-      # сжатием проверка portable-файла не находит папку распаковки (ENOENT в countFiles), поэтому здесь те же файлы,
-      # что прошли проверку. Они больше, но устанавливаются и работают так же.
-      ELECTRON_BUILDER_COMPRESSION_LEVEL: 1
-    # Сборка запускает npm ci и скрипты проекта, поэтому токен здесь только на чтение.
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            desktop/package-lock.json
-
-      - name: Install bot and app dependencies
-        run: |
-          npm ci
-          npm run desktop:install
-
-      # Антивирус может держать установщик между двумя записями ("Can't open output file"), поэтому есть вторая попытка,
-      # как в ci.yml.
-      - name: Build installer and portable file
-        run: npm run desktop:build || npm run desktop:build
-
-      - name: Checksums
-        shell: pwsh
-        run: |
-          Set-Location desktop/release
-          Get-ChildItem -Filter "Spark-Ideas-*.exe" | ForEach-Object {
-            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
-          } | Set-Content -Encoding ascii SHA256SUMS.txt
-          Get-Content SHA256SUMS.txt
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Spark-Ideas-Windows
-          path: |
-            desktop/release/Spark-Ideas-Setup-*.exe
-            desktop/release/Spark-Ideas-Portable-*.exe
-            desktop/release/SHA256SUMS.txt
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Check the built files
-        run: npm run desktop:verify
+    uses: ./.github/workflows/desktop-windows-build.yml
 
   # Прикрепление к релизу — отдельное задание: право на запись есть только у него, и кода из репозитория оно не запускает.
   # Оно стартует, только если сборка и проверка файлов прошли.
